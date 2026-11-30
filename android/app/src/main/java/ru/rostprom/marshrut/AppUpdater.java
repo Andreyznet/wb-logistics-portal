@@ -26,11 +26,12 @@ final class AppUpdater {
   finally{synchronized(AppUpdater.class){busy=false;}}},"app-update-check").start();
  }
  private static void download(Activity a,JSONObject update,String credential,String origin){
+  if(!credential.equals(DeviceAuth.token())||!origin.equals(PortalApi.ORIGIN)){check(a,true);return;}
   ProgressDialog progress=new ProgressDialog(a);progress.setMessage("Скачиваем обновление…");progress.setCancelable(false);progress.show();
   new Thread(()->{HttpURLConnection c=null;File temp=new File(a.getCacheDir(),"marshrut-update.tmp.apk");try{
    if(!"mobile/app-update/apk".equals(update.optString("path")))throw new IOException();
    long expected=update.getLong("size");if(expected<1||expected>100*1024*1024)throw new IOException();
-   c=(HttpURLConnection)new URL(origin+"/portal-api/mobile/app-update/apk").openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(30000);c.setRequestProperty("Authorization","Bearer "+credential);
+   c=(HttpURLConnection)new URL(origin+"/portal-api/mobile/app-update/apk").openConnection();c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setRequestProperty("Accept","application/vnd.android.package-archive");c.setConnectTimeout(15000);c.setReadTimeout(30000);c.setRequestProperty("Authorization","Bearer "+credential);
    if(c.getResponseCode()!=200||!String.valueOf(c.getContentType()).contains("application/vnd.android.package-archive"))throw new IOException();
    MessageDigest digest=MessageDigest.getInstance("SHA-256");long total=0;
    try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(temp)){byte[] b=new byte[32768];int n;while((n=in.read(b))!=-1){total+=n;if(total>expected)throw new IOException();out.write(b,0,n);digest.update(b,0,n);}}

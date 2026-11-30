@@ -26,7 +26,7 @@ public final class MainActivity extends Activity {
         layout.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets.consumeSystemWindowInsets();});
         connection=new TextView(this); // Diagnostics live in profile settings, not a second toolbar.
         web=new WebView(this);layout.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
-        WebSettings settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setUserAgentString(settings.getUserAgentString()+" MarshrutAndroid/1.1.10");settings.setMediaPlaybackRequiresUserGesture(true);
+        WebSettings settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setUserAgentString(settings.getUserAgentString()+" MarshrutAndroid/1.1.11");settings.setMediaPlaybackRequiresUserGesture(true);
         CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         web.addJavascriptInterface(new Downloads(),"MarshrutFiles");web.addJavascriptInterface(new Session(),"MarshrutSession");
         web.setWebViewClient(new WebViewClient(){
@@ -56,11 +56,11 @@ public final class MainActivity extends Activity {
     }
     private void connect(long userId){
         if(!trusted(web.getUrl())||!resumed||connecting)return;
-        if(Prefs.get(this).getLong("user",0)==userId&&!DeviceAuth.token().isEmpty()){startMonitoring();return;}
+        if(Prefs.get(this).getLong("user",0)==userId&&!DeviceAuth.token().isEmpty()){startMonitoring();checkUpdates();return;}
         stopService(new Intent(this,MonitorService.class));DeviceAuth.clear();Prefs.clearAccount(this);
         connecting=true;connectingUser=userId;connection.setText("Подключаем уведомления телефона…");
         String installation=Prefs.get(this).getString("installation","");if(installation.isEmpty()){installation=UUID.randomUUID().toString();Prefs.get(this).edit().putString("installation",installation).apply();}
-        String js="fetch('/portal-api/mobile/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({installationId:"+JSONObject.quote(installation)+",deviceName:"+JSONObject.quote(Build.MANUFACTURER+" "+Build.MODEL)+",appVersion:\"1.1.10\"})}).then(async r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();}).then(d=>MarshrutSession.connected(JSON.stringify(d))).catch(e=>MarshrutSession.failed(String(e.message)))";
+        String js="fetch('/portal-api/mobile/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({installationId:"+JSONObject.quote(installation)+",deviceName:"+JSONObject.quote(Build.MANUFACTURER+" "+Build.MODEL)+",appVersion:\"1.1.11\"})}).then(async r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();}).then(d=>MarshrutSession.connected(JSON.stringify(d))).catch(e=>MarshrutSession.failed(String(e.message)))";
         web.evaluateJavascript(js,null);
     }
     public final class Session {
@@ -119,7 +119,7 @@ public final class MainActivity extends Activity {
             if(which==2){if(!batteryExempt())requestBatteryExemption();else new AlertDialog.Builder(this).setTitle("Фон разрешён").setMessage("Исключение из оптимизации батареи включено. На Xiaomi, Honor и других устройствах дополнительно проверьте автозапуск и разрешение фоновой сети в настройках приложения.").setPositiveButton("Настройки телефона",(d2,w)->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())))).setNegativeButton("Закрыть",null).show();}
             if(which==4)startActivityForResult(new Intent(this,SetupActivity.class),50);
             if(which==5){refreshNativeState();connection.append("\n"+(Prefs.enabled(this)?Prefs.get(this).getString("pushStatus","FCM: регистрация ожидается"):"Доставка отключена пользователем. Регистрация FCM сохранена."));}if(which==5)new AlertDialog.Builder(this).setTitle("Подключение").setMessage(connection.getText()).setPositiveButton("ОК",null).show();
-            if(which==3)new AlertDialog.Builder(this).setTitle("Маршрут 1.1.10").setMessage("Все функции портала + системные уведомления Android. Сервер: logist45.ru. События доставляются через Firebase FCM. Пока отправка FCM не настроена на сервере, используется резервная фоновая связь. При отсутствии сети доставка задерживается. После принудительной остановки или перезагрузки откройте приложение снова. Изменить личный сигнал можно в профиле портала.").setPositiveButton("ОК",null).show();
+            if(which==3)new AlertDialog.Builder(this).setTitle("Маршрут 1.1.11").setMessage("Все функции портала + системные уведомления Android. Сервер: logist45.ru. События доставляются через Firebase FCM. Пока отправка FCM не настроена на сервере, используется резервная фоновая связь. При отсутствии сети доставка задерживается. После принудительной остановки или перезагрузки откройте приложение снова. Изменить личный сигнал можно в профиле портала.").setPositiveButton("ОК",null).show();
         }).show();
     }
     public final class Downloads {
@@ -128,9 +128,9 @@ public final class MainActivity extends Activity {
             main.post(()->{if(!trusted(web.getUrl()))return;try{download=android.util.Base64.decode(base64,android.util.Base64.DEFAULT);if(download.length>5*1024*1024){download=null;return;}Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"marshrut-export.json");startActivityForResult(save,11);}catch(Exception e){download=null;}});
         }
     }
-    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==20&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)startMonitoring();checkUpdates();refreshNativeState();}
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==20&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)startMonitoring();probeLogin();refreshNativeState();}
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==10&&fileCallback!=null){fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));fileCallback=null;}if(request==11){if(result==RESULT_OK&&data!=null&&download!=null)try(OutputStream out=getContentResolver().openOutputStream(data.getData())){out.write(download);Toast.makeText(this,"Файл сохранён",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"Не удалось сохранить файл",Toast.LENGTH_LONG).show();}download=null;}if(request==61&&getPackageManager().canRequestPackageInstalls())AppUpdater.install(this);if(request==50){permissionAsked=true;probeLogin();}if(request==30){alertOpen=false;main.postDelayed(this::refreshNativeState,1500);}}
-    @Override protected void onResume(){super.onResume();resumed=true;checkUpdates();AccountAccess.heartbeat(this,true);if(Prefs.get(this).getBoolean("accessRevoked",false))web.loadUrl(PortalApi.ORIGIN);main.post(probe);refreshNativeState();}
+    @Override protected void onResume(){super.onResume();resumed=true;AccountAccess.heartbeat(this,true);if(Prefs.get(this).getBoolean("accessRevoked",false))web.loadUrl(PortalApi.ORIGIN);main.post(probe);refreshNativeState();}
     @Override protected void onPause(){resumed=false;AccountAccess.heartbeat(this,false);openSyncRequested=false;main.removeCallbacks(probe);CookieManager.getInstance().flush();super.onPause();}
     @Override public void onBackPressed(){if(!Prefs.get(this).getBoolean("accessRevoked",false)&&web.canGoBack())web.goBack();else moveTaskToBack(true);}
     @Override protected void onDestroy(){unregisterReceiver(updates);main.removeCallbacksAndMessages(null);if(fileCallback!=null)fileCallback.onReceiveValue(null);web.removeJavascriptInterface("MarshrutFiles");web.removeJavascriptInterface("MarshrutSession");web.destroy();super.onDestroy();}

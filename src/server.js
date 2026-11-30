@@ -1,3 +1,4 @@
+import {initMobileUpdates,grantMobileUpdate,mobileUpdateDevice} from './mobile-updates.js';
 import {createRemainders} from './remainders.js';
 import {listDevices,blockAccount} from './account-access.js';
 import {permissionsFor,allowed,requirePermission,permissionMatrix,savePermissions,managerActor,diagnosticActor} from './permissions.js';
@@ -35,6 +36,7 @@ async function body(req) {
 
 export function createPortal({ store, setupToken = '', trustProxy = false, botWorker = null, directoryFetch=fetch, demoMode=false,pushWorker=null,localMode=false }) {
   initMobile(store);
+  initMobileUpdates(store);
   initFcm(store);
   const attempts = new Map();
   const remainders=createRemainders(store,{fetchImpl:directoryFetch});
@@ -58,7 +60,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
     try {
       if (!['GET','POST'].includes(req.method)) fail(405,'Метод не поддерживается.');
       if (req.method === 'POST' && req.headers.origin !== origin) fail(403,'Недопустимый источник запроса.');
-      const browserUser=store.session(token),device=url.pathname.startsWith('/api/mobile/')?mobileDevice(store,req.headers.authorization):null;
+      const browserUser=store.session(token),device=url.pathname.startsWith('/api/mobile/')?(mobileDevice(store,req.headers.authorization)||(url.pathname==='/api/mobile/app-update/apk'?mobileUpdateDevice(store,req.headers.authorization):null)):null;
       const user=device?.user||browserUser;
       const sessionExpiresAt=browserUser?store.sessionExpiresAt(token):null;
       if(sessionExpiresAt)headers['X-Session-Expires-At']=String(sessionExpiresAt);
@@ -100,8 +102,10 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         if(['/api/mobile/app-update','/api/mobile/app-update/apk'].includes(url.pathname)&&req.method==='GET'){
           if(!device)fail(401,'Подключите приложение заново.');
           const apk=await readFile(resolve(publicDir,'downloads/marshrut.apk'));
-          if(url.pathname.endsWith('/apk')){res.writeHead(200,{...headers,'Content-Type':'application/vnd.android.package-archive','Content-Length':apk.length});return res.end(apk);}
-          return json(200,{versionCode:14,versionName:'1.1.10',size:apk.length,sha256:createHash('sha256').update(apk).digest('hex'),path:'mobile/app-update/apk'});
+          const sha256=createHash('sha256').update(apk).digest('hex');
+          if(url.pathname.endsWith('/apk')){if(device.update_grant_sha&&device.update_grant_sha!==sha256)fail(409,'Файл обновления изменился. Проверьте обновление ещё раз.');res.writeHead(200,{...headers,'Content-Type':'application/vnd.android.package-archive','Content-Length':apk.length});return res.end(apk);}
+          grantMobileUpdate(store,device,sha256);
+          return json(200,{versionCode:15,versionName:'1.1.11',size:apk.length,sha256,path:'mobile/app-update/apk'});
         }
         if(url.pathname==='/api/mobile/heartbeat'&&req.method==='POST'){
           if(!device)fail(401,'Подключите телефон заново.');const input=await body(req);if(typeof input.foreground!=='boolean')fail(400,'Некорректный статус.');
@@ -337,7 +341,8 @@ export async function startPortal() {
     catch { console.error('Could not import DIRECTORY_FILE. Import directory.json in the portal.'); }
   }
   const botWorker=new BotWorker(store);
-  initMobile(store);initFcm(store);const pushWorker=new FcmDispatcher(store);
+  initMobile(store);
+  initMobileUpdates(store);initFcm(store);const pushWorker=new FcmDispatcher(store);
   const server = createPortal({store,setupToken:process.env.SETUP_TOKEN,trustProxy:process.env.TRUST_PROXY === '1',botWorker,demoMode:process.env.DEMO_SEED === '1',pushWorker,localMode});
   const port = Number(process.env.PORT || 3000), host = process.env.HOST || '0.0.0.0';
   server.listen(port,host,() => {console.log(`Local: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);if(localMode)console.log('LOCAL: bot and push dispatcher disabled; enabling bot is prohibited.');else if(process.env.DEMO_SEED !== '1'){botWorker.start();pushWorker.start();}else console.log('DEMO: monitoring disabled. Use npm run dev for the real worker.');});

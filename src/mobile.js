@@ -6,6 +6,7 @@ export function connectMobile(store,user,installationId,metadata={}){
  if(typeof installationId!=='string'||!/^[a-zA-Z0-9_-]{16,100}$/.test(installationId)){const error=new Error('Некорректное устройство.');error.status=400;throw error;}
  if(store.db.prepare('SELECT blocked FROM users WHERE id=?').get(user.id)?.blocked){const e=new Error('Учётная запись заблокирована.');e.status=403;throw e;}
  const token=randomBytes(32).toString('base64url'),now=new Date().toISOString();
+ if(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mobile_update_grants'").get())store.db.prepare('DELETE FROM mobile_update_grants WHERE device_id IN (SELECT id FROM mobile_devices WHERE user_id=? AND installation_id=? AND (revoked_at IS NOT NULL OR expires_at<=?))').run(user.id,installationId,Date.now());
  store.db.prepare('DELETE FROM mobile_devices WHERE installation_id=? AND user_id<>?').run(installationId,user.id);
  store.db.prepare('INSERT INTO mobile_devices(user_id,installation_id,token_hash,registered_at,expires_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,installation_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at').run(user.id,installationId,hash(token),now,Date.now()+30*86400000);
  store.db.prepare('UPDATE mobile_devices SET revoked_at=NULL,last_seen_at=?,device_name=?,app_version=? WHERE user_id=? AND installation_id=?').run(now,String(metadata.deviceName||'Android').slice(0,100),String(metadata.appVersion||'').slice(0,30),user.id,installationId);

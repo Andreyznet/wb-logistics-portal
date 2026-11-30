@@ -2476,3 +2476,20 @@ dialog::backdrop {
 .sound-select-control{position:relative}.sound-select-control select{width:100%;padding-right:78px}.sound-inline-play{position:absolute;right:34px;top:50%;transform:translateY(-50%);width:32px;height:32px;padding:7px;border:0;background:transparent;color:var(--text-muted);display:grid;place-items:center;border-radius:8px}.sound-inline-play:hover{background:var(--surface-subtle);color:var(--accent)}.sound-inline-play svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 @media(max-width:600px){.compact-request-bottom>[data-compact-remainders]{min-width:0;max-width:100%;flex:0 1 auto;margin-left:auto;white-space:normal;overflow-wrap:anywhere;text-align:right}}
+
+/* Desktop request list keeps the crew secondary to route and monitoring state. */
+@media(min-width:701px){
+ .requests-table{table-layout:fixed;width:100%}
+ .requests-table th:nth-child(1){width:29%}
+ .requests-table th:nth-child(2){width:17%}
+ .requests-table th:nth-child(3){width:17%}
+ .requests-table th:nth-child(4){width:17%}
+ .requests-table th:nth-child(5){width:8%}
+ .requests-table .watch-column,.requests-table .watch-cell{width:56px}
+ .requests-table th:last-child,.requests-table td:last-child{width:116px;min-width:116px}
+ .requests-table td{padding-top:12px;padding-bottom:12px}
+ .requests-table .mono-cell{white-space:normal}
+ .request-crew-name,.request-crew-vehicle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+ .request-crew-name{font-size:12px;color:var(--muted)}
+ .request-crew-vehicle{font-size:11px}
+}

@@ -8,7 +8,7 @@ import {BotWorker} from '../src/bot.js';
 function setup(file=':memory:'){
  const store=openStore(file),admin=store.userCount()?store.users()[0]:store.addUser({username:'root',name:'Root',password:'password-12345'},null,true);
  if(!store.requests().length){store.importDirectory({transport:{drivers:[{id:1,name:'Driver'}],vehicles:[{id:2,name:'Vehicle'}],trailers:[{id:3,name:'Trailer'}]}},admin.id);store.saveRequest({routeId:61373,serviceDate:businessDate(),driverId:1,vehicleId:2,trailerId:null,priority:1},admin);}
- store.saveBotSettings({...store.getBotSettings(admin),enabled:true,acceptanceEnabled:true,supplierId:10,token:'test-token-value',requestsPerMinute:20,intervalSeconds:3},admin);return {store,admin};
+ store.saveBotSettings({...store.getBotSettings(admin),enabled:true,acceptanceEnabled:true,supplierId:10,acceptanceMaxAttempts:3,token:'test-token-value',requestsPerMinute:20,intervalSeconds:3},admin);return {store,admin};
 }
 const row=id=>({transport_request_id:id,route_id:61373,supplier_id:null,car_dt:businessDate()+'T23:00:00+03:00',request_status:'created',is_closed:false});
 const assigned=id=>({...row(id),supplier_id:10,driver_id:1,vehicle_id:2,request_status:null});
@@ -24,21 +24,21 @@ test('live success sends captured payload once, pauses plan and notifies owner; 
 });
 test('definitive conflict retries after cooldown without requiring a new detection, at most three PUTs',async()=>{
  const {store,admin}=setup();let puts=0,now=new Date();const worker=new BotWorker(store,{clock:()=>now,fetchImpl:async(url,options)=>{if(options.method==='PUT'){puts++;return Response.json({success:false,error:{message:'Выбранный маршрут нельзя взять в работу.'}},{status:409});}return Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)});}});
- try{await worker.tick();assert.equal(puts,1);now=new Date(now.getTime()+4000);await worker.tick();assert.equal(puts,1);for(let i=0;i<4;i++){now=new Date(now.getTime()+61000);await worker.tick();}assert.equal(puts,3);assert.equal(store.userAlerts(admin).length,1);assert.equal(store.userAlerts(admin)[0].payload.acceptanceError,true);assert.equal(store.requests()[0].status,'waiting');assert.match(store.getBotStatus(admin).outcomes[0].payload.message,/маршрут/);}finally{store.close();}
+ try{await worker.tick();assert.equal(puts,1);now=new Date(now.getTime()+4000);await worker.tick();assert.equal(puts,1);for(let i=0;i<4;i++){now=new Date(now.getTime()+61000);await worker.tick();}assert.equal(puts,3);assert.equal(store.userAlerts(admin).length,1);assert.equal(store.userAlerts(admin)[0].payload.acceptanceError,true);assert.equal(store.requests()[0].status,'paused');assert.match(store.getBotStatus(admin).outcomes[0].payload.message,/маршрут/);}finally{store.close();}
 });
 test('lost response is reconciled after restart without a second PUT',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'wb-live-')),file=join(dir,'portal.sqlite');let {store,admin}=setup(file);let puts=0;
  try{let worker=new BotWorker(store,{fetchImpl:async(url,options)=>{if(options.method==='PUT'){puts++;throw new Error('timeout');}return Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)});}});await worker.tick();assert.equal(store.pendingAcceptances()[0].state,'uncertain');store.close();({store,admin}=setup(file));
- worker=new BotWorker(store,{fetchImpl:async(url,options)=>{assert.equal(options.method,'GET');return Response.json({data:url.endsWith('TO_DELIVERY')?[]:assigned(100)});}});await worker.tick();assert.equal(puts,1);assert.equal(store.pendingAcceptances().length,0);assert.equal(store.requests()[0].status,'paused');assert.equal(store.userAlerts(admin).length,2);assert.equal(store.userAlerts(admin)[0].payload.uncertain,true);
+ worker=new BotWorker(store,{clock:()=>new Date(Date.now()+31000),fetchImpl:async(url,options)=>{assert.equal(options.method,'GET');return Response.json({data:url.endsWith('TO_DELIVERY')?[]:assigned(100)});}});await worker.tick();assert.equal(puts,1);assert.equal(store.pendingAcceptances().length,0);assert.equal(store.requests()[0].status,'paused');assert.equal(store.userAlerts(admin).length,1);assert.equal(Boolean(store.userAlerts(admin)[0].payload.uncertain),false);
  }finally{store.close();await rm(dir,{recursive:true,force:true});}
 });
 test('wrong supplier cannot produce green success and uncertain PUT is not blindly repeated',async()=>{
  const {store,admin}=setup();let puts=0,now=new Date();const worker=new BotWorker(store,{clock:()=>now,fetchImpl:async(url,options)=>{if(options.method==='PUT'){puts++;return Response.json({data:{...assigned(100),supplier_id:999}});}return Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)});}});
  try{await worker.tick();assert.equal(store.userAlerts(admin).length,1);assert.equal(store.userAlerts(admin)[0].payload.acceptanceError,true);assert.equal(store.getBotStatus(admin).outcomes[0].kind,'acceptance_error');now=new Date(now.getTime()+61000);await worker.tick();assert.equal(puts,1);}finally{store.close();}
 });
-test('401 from PUT stops the bot; trailers are never silently omitted',async()=>{
+test('PUT authorization failure is scheduled per plan; trailers are never silently omitted',async()=>{
  const {store,admin}=setup();let puts=0;const worker=new BotWorker(store,{fetchImpl:async(url,options)=>{if(options.method==='PUT'){puts++;return Response.json({error:{message:'Unauthorized'}},{status:401});}return Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)});}});
- try{let plan=store.requests()[0];store.saveRequest({routeId:plan.route_id,serviceDate:plan.service_date,driverId:1,vehicleId:2,trailerId:3,priority:1,version:plan.version},admin,plan.id);await worker.tick();assert.equal(puts,0);plan=store.requests()[0];store.saveRequest({routeId:plan.route_id,serviceDate:plan.service_date,driverId:1,vehicleId:2,trailerId:null,priority:1,version:plan.version},admin,plan.id);worker.nextAt=0;worker.lastAttempt=0;await worker.tick();assert.equal(puts,1);assert.equal(store.botConfig().enabled,false);}finally{store.close();}
+ try{let plan=store.requests()[0];store.saveRequest({routeId:plan.route_id,serviceDate:plan.service_date,driverId:1,vehicleId:2,trailerId:3,priority:1,version:plan.version},admin,plan.id);await worker.tick();assert.equal(puts,0);plan=store.requests()[0];store.saveRequest({routeId:plan.route_id,serviceDate:plan.service_date,driverId:1,vehicleId:2,trailerId:null,priority:1,version:plan.version},admin,plan.id);store.acceptanceRetryAction(store.userAlerts(admin)[0].id,'retry',admin);worker.nextAt=0;worker.lastAttempt=0;await worker.tick();assert.equal(puts,1);assert.equal(store.botConfig().enabled,true);}finally{store.close();}
 });
 
 test('persistent claim protects plan and crew from concurrent attempts and stale edits',()=>{
@@ -70,7 +70,7 @@ test('429 stays uncertain after cooldown even when GET reports unassigned, then 
  assert.equal(store.claimAcceptance(101,store.requests()[0],now.getTime()+200000),null,'unknown result reserves crew');
  const before=gets;now=new Date(now.getTime()+61000);await worker.tick();assert.equal(gets,before);
  now=new Date(now.getTime()+180000);await worker.tick();assert.equal(puts,1);assert.equal(store.getAcceptanceAttempt(100,admin).state,'uncertain');
- accepted=true;now=new Date(now.getTime()+61000);await worker.tick();assert.equal(puts,1);assert.equal(store.getAcceptanceAttempt(100,admin).state,'success');assert.equal(store.userAlerts(admin).length,2);
+ accepted=true;now=new Date(now.getTime()+61000);await worker.tick();assert.equal(puts,1);assert.equal(store.getAcceptanceAttempt(100,admin).state,'success');assert.equal(store.userAlerts(admin).length,1);
  }finally{store.close();}
 });
 
@@ -93,10 +93,35 @@ test('acceptance failure alerts author and followers once; acknowledgement does 
  const watcher=store.addUser({username:'watcher',name:'Watcher',role:'logist',password:'password-12345'},admin),other=store.addUser({username:'other',name:'Other',role:'logist',password:'password-12345'},admin),plan=store.requests()[0];store.watchRequest(plan.id,true,watcher);
  const expected=store.claimAcceptance(100,plan,Date.now());
  store.finishAcceptance(100,expected,429,{error:{message:'Результат неизвестен'}},'uncertain',Date.now());
- for(const user of [admin,watcher]){const alerts=store.userAlerts(user);assert.equal(alerts.length,1);assert.equal(alerts[0].payload.acceptanceError,true);assert.equal(alerts[0].payload.uncertain,true);assert.equal(alerts[0].payload.httpStatus,429);assert.equal(alerts[0].payload.id,100);assert.equal(alerts[0].payload.planId,plan.id);}
+ for(const user of [admin,watcher]){const alerts=store.userAlerts(user);assert.equal(alerts.length,1);assert.equal(alerts[0].payload.acceptanceError,true);assert.equal(alerts[0].payload.uncertain,true);assert.equal(alerts[0].payload.httpStatus,user.role==='logist'?undefined:429);assert.equal(alerts[0].payload.id,100);assert.equal(alerts[0].payload.planId,plan.id);}
  assert.equal(store.userAlerts(other).length,0);assert.equal(store.userAlerts(watcher)[0].payload.watching,true);
  const error=store.userAlerts(admin)[0];store.acknowledgeAlert(error.id,admin);
- store.finishAcceptance(100,expected,503,{error:{message:'Unavailable'}},'uncertain',Date.now());assert.equal(store.userAlerts(admin).length,0);assert.equal(store.userAlerts(watcher).length,1);
- store.finishAcceptance(100,expected,200,{data:assigned(100)},'success',Date.now());assert.equal(store.userAlerts(admin).length,1);assert.equal(Boolean(store.userAlerts(admin)[0].payload.acceptanceError),false);assert.equal(store.userAlerts(watcher).length,2);
+ store.finishAcceptance(100,expected,503,{error:{message:'Unavailable'}},'uncertain',Date.now());assert.equal(store.userAlerts(admin).length,1);assert.equal(store.userAlerts(watcher).length,1);
+ store.finishAcceptance(100,expected,200,{data:assigned(100)},'success',Date.now());assert.equal(store.userAlerts(admin).length,1);assert.equal(Boolean(store.userAlerts(admin)[0].payload.acceptanceError),false);assert.equal(store.userAlerts(watcher).length,1);
  }finally{store.close();}
+});
+
+const hiddenReply=()=>Response.json({success:false,error:{message:'failed to set supplier: SetSupplier: request is hidden from supplier 10: permission denied'}},{status:403});
+test('hidden supplier refusal keeps bot running, waits 30 seconds and rechecks before retry',async()=>{
+ const {store}=setup();let now=new Date(),puts=0,cardGets=0;const calls=[];const worker=new BotWorker(store,{clock:()=>now,fetchImpl:async(url,options)=>{calls.push(options.method+' '+url);if(options.method==='PUT'){puts++;return puts===1?hiddenReply():Response.json({data:assigned(100)});}if(url.endsWith('TO_DELIVERY'))return Response.json({data:[row(100)]});cardGets++;return Response.json({data:row(100)});}});
+ try{await worker.tick();assert.equal(puts,1);assert.equal(store.botConfig().enabled,true);assert.equal(store.hiddenAcceptanceRetry(100).tries,1);const firstCards=cardGets;now=new Date(now.getTime()+27000);await worker.tick();assert.equal(puts,1);assert.equal(cardGets,firstCards);now=new Date(now.getTime()+3000);await worker.tick();assert.equal(puts,2);assert.equal(cardGets,firstCards+1,'a fresh verification immediately before retry avoids a redundant card request');assert.equal(store.getAcceptanceAttempt(100,{role:'super_admin'}).state,'success');assert.equal(store.requests()[0].status,'paused');assert.equal(store.botConfig().enabled,true);assert.ok(calls.some((c,i)=>c.startsWith('PUT ')&&i>0&&/GET .*\/100$/.test(calls[i-1])));
+ }finally{store.close();}
+});
+test('hidden supplier retry never assigns a card that was assigned between reads',async()=>{
+ const {store}=setup();let now=new Date(),puts=0,cardGets=0;const worker=new BotWorker(store,{clock:()=>now,fetchImpl:async(url,options)=>{if(options.method==='PUT'){puts++;return hiddenReply();}if(url.endsWith('TO_DELIVERY'))return Response.json({data:[row(100)]});cardGets++;return Response.json({data:cardGets>=2?{...assigned(100),supplier_id:999}:row(100)});}});
+ try{await worker.tick();now=new Date(now.getTime()+30000);await worker.tick();assert.equal(puts,1);assert.equal(store.acceptanceRetryJob(100).round,2);assert.equal(store.botConfig().enabled,true);}finally{store.close();}
+});
+test('hidden supplier refusal stops retrying after three PUTs without stopping monitor',async()=>{
+ const {store}=setup();let now=new Date(),puts=0;const worker=new BotWorker(store,{clock:()=>now,fetchImpl:async(url,options)=>{if(options.method==='PUT'){puts++;return hiddenReply();}return Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)});}});
+ try{for(let i=0;i<5;i++){await worker.tick();now=new Date(now.getTime()+30000);}assert.equal(puts,3);assert.equal(store.botConfig().enabled,true);assert.equal(store.hiddenAcceptanceRetry(100).tries,3);assert.ok(store.getBotStatus({role:'super_admin'}).logs.some(x=>x.kind==='acceptance_retry_exhausted'));}finally{store.close();}
+});
+test('other definitive 403 refusals also schedule bounded per-plan retries',async()=>{
+ for(const response of [{success:false,error:{message:'permission denied'}},{success:false,error:{message:'request is hidden from supplier 999: permission denied'}},{error:{message:'request is hidden from supplier 10: permission denied'}}]){
+ const {store}=setup();try{const worker=new BotWorker(store,{fetchImpl:async(url,options)=>options.method==='PUT'?Response.json(response,{status:403}):Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)})});await worker.tick();assert.equal(store.botConfig().enabled,true);assert.equal(store.acceptanceRetryJob(100).state,'waiting');}finally{store.close();}}
+});
+
+test('hidden supplier cooldown survives worker and database restart',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'wb-hidden-retry-')),file=join(dir,'db.sqlite');let store,now=new Date(),puts=0;
+ try{({store}=setup(file));const fetchImpl=async(url,options)=>{if(options.method==='PUT'){puts++;return puts===1?hiddenReply():Response.json({data:assigned(100)});}return Response.json({data:url.endsWith('TO_DELIVERY')?[row(100)]:row(100)});};await new BotWorker(store,{clock:()=>now,fetchImpl}).tick();const retryAt=store.hiddenAcceptanceRetry(100).retry_at;store.close();({store}=setup(file));const worker=new BotWorker(store,{clock:()=>now,fetchImpl});now=new Date(retryAt-3000);await worker.tick();assert.equal(puts,1);now=new Date(retryAt);await worker.tick();assert.equal(puts,2);assert.equal(store.getAcceptanceAttempt(100,{role:'super_admin'}).state,'success');
+ }finally{store?.close();await rm(dir,{recursive:true,force:true});}
 });

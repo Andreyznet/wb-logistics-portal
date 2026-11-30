@@ -18,7 +18,7 @@ export function mobileDevice(store,authorization){
  return row?{...row,user:{id:row.user_id,name:row.name,role:row.role}}:null;
 }
 export function mobileAlerts(store,user,device){
- return store.db.prepare('SELECT a.id,a.payload,a.created_at FROM acceptance_alerts a WHERE a.user_id=? AND a.ack_at IS NULL AND NOT EXISTS(SELECT 1 FROM mobile_alert_receipts r WHERE r.device_id=? AND r.alert_id=a.id) ORDER BY a.id LIMIT 30').all(user.id,device.id).map(a=>({...a,payload:JSON.parse(a.payload)}));
+ return store.db.prepare('SELECT a.id,a.payload,a.created_at FROM acceptance_alerts a WHERE a.user_id=? AND a.ack_at IS NULL AND NOT EXISTS(SELECT 1 FROM mobile_alert_receipts r WHERE r.device_id=? AND r.alert_id=a.id) ORDER BY a.id LIMIT 30').all(user.id,device.id).map(a=>store.visibleAcceptanceAlert({...a,payload:JSON.parse(a.payload)},user));
 }
 export function ackMobile(store,user,device,id){
  if(!store.db.prepare('SELECT id FROM acceptance_alerts WHERE id=? AND user_id=?').get(id,user.id)){const error=new Error('Уведомление не найдено.');error.status=404;throw error;}
@@ -33,8 +33,8 @@ export function mobileSync(store,user,query,device=null){
  if(!Number.isSafeInteger(since)||since<0){const e=new Error('Некорректный курсор уведомлений.');e.status=400;throw e;}
  const kinds=['bot_enabled','bot_disabled','poll_failed','api_error','api_recovered'];
  const rows=store.db.prepare('SELECT id,kind,payload,created_at FROM bot_logs WHERE id>? AND kind IN ('+kinds.map(()=>'?').join(',')+') ORDER BY id LIMIT 100').all(since,...kinds);
- const events=rows.flatMap(row=>{const p=JSON.parse(row.payload);if(['api_error','api_recovered'].includes(row.kind)&&p.notify!==true)return [];return [{id:row.id,kind:row.kind,at:row.created_at,message:admin?p.message:row.kind==='bot_enabled'?'Бот запущен.':row.kind==='bot_disabled'?'Бот остановлен.':row.kind==='api_recovered'?'Связь с API восстановлена.':'В работе бота произошла ошибка. Сообщите менеджеру.'}];});
- const bot={enabled:store.botConfig().enabled,error:runtime.error?(admin?runtime.error:'Ошибка работы бота. Сообщите менеджеру.'):null,apiErrors:Object.values(runtime.apiIssues||{}).filter(apiIncident).length};
+ const events=rows.flatMap(row=>{if(!admin&&['api_error','api_recovered','poll_failed'].includes(row.kind))return [];const p=JSON.parse(row.payload);if(row.kind==='api_error'&&!store.isCurrentApiError(row.id,p))return [];if(['api_error','api_recovered'].includes(row.kind)&&p.notify!==true)return [];return [{id:row.id,kind:row.kind,at:row.created_at,message:admin?p.message:row.kind==='bot_enabled'?'Бот запущен.':row.kind==='bot_disabled'?'Бот остановлен.':row.kind==='api_recovered'?'Связь с API восстановлена.':'В работе бота произошла ошибка. Сообщите менеджеру.'}];});
+ const bot={enabled:store.botConfig().enabled,error:admin?runtime.error||null:null,apiErrors:admin?Object.values(runtime.apiIssues||{}).filter(apiIncident).length:0};
  const alerts=device?mobileAlerts(store,user,device):store.userAlerts(user),notification=store.notificationSettings(user.id);
  const revision=hash(JSON.stringify({bot,alerts:alerts.map(a=>a.id),notification}));
  return {user:{id:user.id,name:user.name,role:user.role},cursor:rows.length===100?rows.at(-1).id:max,hasMore:rows.length===100,revision,bot,events,alerts,notification};

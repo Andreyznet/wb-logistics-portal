@@ -33,7 +33,7 @@ test('Android feed keeps durable state changes, isolates alerts, strips technica
   store.recordBotLog('bot_disabled',{message:'Бот остановлен.'});
   const own=store.db.prepare('INSERT INTO acceptance_alerts(user_id,request_id,payload,created_at) VALUES(?,?,?,?)');
   own.run(admin.id,99999,JSON.stringify({id:'admin-secret'}),new Date().toISOString());own.run(logist.id,88888,JSON.stringify({id:'own-alert'}),new Date().toISOString());
-  const result=mobileSync(store,logist,{since:initial.cursor});assert.deepEqual(result.events.map(e=>e.kind),['bot_enabled','api_error','bot_disabled']);assert.equal(result.alerts.length,1);assert.equal(result.alerts[0].payload.id,'own-alert');assert.ok(!JSON.stringify(result).includes('private-endpoint-marker'));assert.ok(!JSON.stringify(result).includes('admin-secret'));
+  const result=mobileSync(store,logist,{since:initial.cursor});assert.deepEqual(result.events.map(e=>e.kind),['bot_enabled','bot_disabled']);assert.equal(result.alerts.length,1);assert.equal(result.alerts[0].payload.id,'own-alert');assert.ok(!JSON.stringify(result).includes('private-endpoint-marker'));assert.ok(!JSON.stringify(result).includes('admin-secret'));
   assert.ok(JSON.stringify(mobileSync(store,admin,{since:initial.cursor})).includes('private-endpoint-marker'));
   assert.equal(mobileSync(store,logist,{since:result.cursor}).events.length,0);
   assert.throws(()=>mobileSync(store,logist,{since:'bad'}));
@@ -85,4 +85,8 @@ test('phone acknowledgement wakes another phone wait and preserves another emplo
  const pending=waitMobile(store,owner,{since:initial.cursor,revision:initial.revision,wait:25},b,controller.signal);
  ackMobile(store,owner,a,alert.id);assert.equal((await pending).alerts.length,0);assert.equal(store.userAlerts(owner).length,0);assert.equal(store.userAlerts(other)[0].id,foreign.id);
  }finally{store.close();}
+});
+
+test('technical API and monitoring events are delivered only to managers and administrators',()=>{
+ const store=openStore(':memory:');try{seedPreviewDemo(store);store.recordBotLog('api_error',{notify:true,message:'private API endpoint'});store.recordBotLog('api_recovered',{notify:true,message:'private API recovery'});store.recordBotLog('poll_failed',{message:'private monitoring error'});store.setBotRuntime({error:'private runtime error',apiIssues:{one:{confirmed:true,httpStatus:403}}});for(const user of store.users()){const result=mobileSync(store,user,{since:0});if(user.role==='logist'){assert.equal(result.events.length,0);assert.equal(result.bot.error,null);assert.equal(result.bot.apiErrors,0);assert.ok(!JSON.stringify(result).includes('private'));}else{assert.deepEqual(result.events.map(e=>e.kind),['api_error','api_recovered','poll_failed']);assert.equal(result.bot.error,'private runtime error');}}}finally{store.close();}
 });

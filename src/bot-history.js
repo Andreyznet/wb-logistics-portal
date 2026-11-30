@@ -28,6 +28,7 @@ export function createBotHistory(db,fail,cleanupResponses=()=>{}){
   const maxId=input.maxId==null?db.prepare('SELECT COALESCE(max(id),0) AS id FROM '+table).get().id:Number(input.maxId);
   if(!Number.isSafeInteger(maxId)||maxId<0)fail(400,'Некорректная граница журнала.');
   const clauses=['e.id<=?'],args=[maxId];
+  if(input.logId!=null){const id=Number(input.logId);if(kind!=='logs'||!Number.isSafeInteger(id)||id<=0)fail(400,'Некорректный ID события.');clauses.push('e.id=?');args.push(id);}
   for(const [key,op]of [['from','>='],['to','<=']])if(input[key]){
    if(typeof input[key]!=='string'||!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d\d:\d\d)$/.test(input[key])||!Number.isFinite(Date.parse(input[key])))fail(400,'Некорректная дата журнала.');
    clauses.push('e.created_at'+op+'?');args.push(new Date(input[key]).toISOString());

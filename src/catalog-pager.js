@@ -14,7 +14,7 @@ export function createCatalogPager(store,{fetchImpl=fetch,clock=()=>Date.now()}=
  function savedPage(kind,query,offset,scope,warning){const result=store.catalogPage(kind,query,offset);return {data:result.data,nextCursor:result.hasMore?pack({scope,kind,query,cursor:{savedOffset:offset+30,warning}}):null,source:'saved',warning};}
  async function page({kind,query='',cursor=null}){
   if(!['route','driver','vehicle','trailer'].includes(kind)||typeof query!=='string'||query.length>100||cursor&&cursor.length>4096)fail(400,'Проверьте параметры поиска.');query=query.trim();
-  if(kind==='route'){if(!/^\d{0,10}$/.test(query))fail(400,'Введите номер маршрута цифрами.');if(!query)return {data:[],nextCursor:null,source:'saved'};}
+  if(kind==='route'){if(!query)return {data:[],nextCursor:null,source:'saved'};}
   const config=store.botConfig(),scope=hash(config.token+'|'+config.supplierId),next=cursor?unpack(cursor,scope,kind,query):null;
   if(next&&typeof next==='object'&&Number.isSafeInteger(next.savedOffset)&&next.savedOffset>=0)return savedPage(kind,query,next.savedOffset,scope,next.warning);
   if(!config.token){const offset=next??0;if(!Number.isSafeInteger(offset)||offset<0)fail(400,'Некорректная страница.');const result=store.catalogPage(kind,query,offset);return {data:result.data,nextCursor:result.hasMore?pack({scope,kind,query,cursor:offset+30}):null,source:'saved'};}
@@ -23,7 +23,8 @@ export function createCatalogPager(store,{fetchImpl=fetch,clock=()=>Date.now()}=
    if(next!==null&&typeof next!=='string')fail(400,'Некорректная страница маршрутов.');
    let parsed;try{parsed=parseRoutecarPage(await api.routecars(routecarBody(query,next||'')));}catch(error){const message=failureMessage(error,kind);const saved=savedPage(kind,query,0,scope,message+' Показаны сохранённые маршруты.');if(saved.data.length)return saved;fail(502,message);}
    if(parsed.nextToken&&parsed.nextToken===next)fail(502,'WB повторил страницу маршрутов. Повторите поиск.');
-   return {data:store.cacheCatalogRows('route',parsed.rows),nextCursor:parsed.nextToken?pack({scope,kind,query,cursor:parsed.nextToken}):null,source:'wb'};
+   const rows=store.cacheCatalogRows('route',parsed.rows);const saved=!next&&!/^\d+$/.test(query)?store.catalogPage('route',query,0).data:[];
+   return {data:[...new Map([...saved,...rows].map(row=>[row.id,row])).values()],nextCursor:parsed.nextToken?pack({scope,kind,query,cursor:parsed.nextToken}):null,source:'wb'};
   });
   if(kind==='driver'){
    if(/^[78]\d{10}$/.test(String(config.supplierId)))fail(400,'В ID компании указан телефон. Укажите supplier_id WB: 10095401 для вашей организации.');

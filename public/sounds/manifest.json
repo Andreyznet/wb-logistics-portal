@@ -46,5 +46,26 @@
     "sampleRate": 44100,
     "peak": 0.4114,
     "sha256": "66a701ce0f5ec1f692faefb456205dc383f6745e3a958e44caa880f26b01b797"
+  },
+  {
+    "file": "error-soft.ogg",
+    "bytes": 7373,
+    "durationSeconds": 0.165,
+    "sampleRate": 44100,
+    "sha256": "46e67425d16339772e8d328fb36a49426c9467418686e11beeb71ff84b0f6433"
+  },
+  {
+    "file": "error-buzzer.ogg",
+    "bytes": 12256,
+    "durationSeconds": 0.533,
+    "sampleRate": 44100,
+    "sha256": "885b28175c7b511118bcffab95675b48bbac9005cf6514656ebdad979276b3ab"
+  },
+  {
+    "file": "error-digital.ogg",
+    "bytes": 8288,
+    "durationSeconds": 0.5,
+    "sampleRate": 44100,
+    "sha256": "a97513d7fd2b12b1210c423be943b4c1ab0e899b11db95855e9b74836e646ae0"
   }
 ]

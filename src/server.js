@@ -33,7 +33,7 @@ async function body(req) {
   return value;
 }
 
-export function createPortal({ store, setupToken = '', trustProxy = false, botWorker = null, directoryFetch=fetch, demoMode=false,pushWorker=null }) {
+export function createPortal({ store, setupToken = '', trustProxy = false, botWorker = null, directoryFetch=fetch, demoMode=false,pushWorker=null,localMode=false }) {
   initMobile(store);
   initFcm(store);
   const attempts = new Map();
@@ -63,7 +63,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
       const sessionExpiresAt=browserUser?store.sessionExpiresAt(token):null;
       if(sessionExpiresAt)headers['X-Session-Expires-At']=String(sessionExpiresAt);
       if (url.pathname === '/api/session' && req.method === 'GET') return json(200, {
-        serverVersion:'0.18.3',user,sessionExpiresAt,permissions:permissionsFor(store,user), setupNeeded: store.userCount() === 0, setupTokenRequired: Boolean(setupToken) || trustProxy || !loopback(req.socket.remoteAddress),
+        serverVersion:'0.19.0',localMode,user,sessionExpiresAt,permissions:permissionsFor(store,user), setupNeeded: store.userCount() === 0, setupTokenRequired: Boolean(setupToken) || trustProxy || !loopback(req.socket.remoteAddress),
         today: businessDate(store.timeZone), timeZone: store.timeZone,
         ...(demoMode ? { demoMode: true } : {}),
       });
@@ -101,7 +101,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
           if(!device)fail(401,'Подключите приложение заново.');
           const apk=await readFile(resolve(publicDir,'downloads/marshrut.apk'));
           if(url.pathname.endsWith('/apk')){res.writeHead(200,{...headers,'Content-Type':'application/vnd.android.package-archive','Content-Length':apk.length});return res.end(apk);}
-          return json(200,{versionCode:11,versionName:'1.1.7',size:apk.length,sha256:createHash('sha256').update(apk).digest('hex'),path:'mobile/app-update/apk'});
+          return json(200,{versionCode:14,versionName:'1.1.10',size:apk.length,sha256:createHash('sha256').update(apk).digest('hex'),path:'mobile/app-update/apk'});
         }
         if(url.pathname==='/api/mobile/heartbeat'&&req.method==='POST'){
           if(!device)fail(401,'Подключите телефон заново.');const input=await body(req);if(typeof input.foreground!=='boolean')fail(400,'Некорректный статус.');
@@ -116,7 +116,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         if(path==='/api/activity')check('activity');
         if(path==='/api/dashboard')check('dashboard');
         if(path==='/api/knowledge')check('knowledge');
-        if(path==='/api/requests/remainders'||path==='/api/requests/remainders/refresh'){check('requests');if(path.endsWith('/refresh')&&method==='POST')return json(200,await remainders.refresh());if(!path.endsWith('/refresh')&&method==='GET')return json(200,remainders.snapshot());fail(405,'Метод не поддерживается.');}
+        if(path==='/api/requests/remainders'||path==='/api/requests/remainders/refresh'){check('requests');if(path.endsWith('/refresh')&&method==='POST')return json(200,await remainders.refresh({force:true}));if(!path.endsWith('/refresh')&&method==='GET')return json(200,remainders.snapshot());fail(405,'Метод не поддерживается.');}
         if(path==='/api/requests')check(method==='GET'?'requests':'requests.create');
         if(/^\/api\/requests\/\d+(?:\/status|\/watch)?$/.test(path)&&method==='POST')check(path.endsWith('/watch')?'requests.watch':path.endsWith('/status')?'requests.status':'requests.edit');
         if(path==='/api/users'||/^\/api\/users\/\d+$/.test(path))check(method==='GET'?'users':'users.manage');
@@ -135,6 +135,8 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         if(url.pathname==='/api/mobile/connect'&&req.method==='POST'){if(!browserUser)fail(403,'Войдите в кабинет для подключения телефона.');const input=await body(req);return json(200,connectMobile(store,browserUser,input.installationId,input));}
         if(url.pathname==='/api/mobile/disconnect'&&req.method==='POST'){if(device)store.db.prepare('DELETE FROM mobile_devices WHERE id=?').run(device.id);return json(200,{ok:true});}
         if(url.pathname==='/api/mobile/push-token'&&req.method==='POST'){if(!device)fail(401,'Подключите телефон заново.');return json(200,{...registerPush(store,device,await body(req)),configured:Boolean(pushWorker?.enabled)});}
+        const retryAction=/^\/api\/(?:me|mobile)\/alerts\/(\d+)\/(cancel|retry)$/.exec(url.pathname);
+        if(retryAction&&req.method==='POST'){check('requests.status');if(url.pathname.includes('/mobile/')&&!device)fail(401,'Подключите телефон заново.');return json(200,store.testScenarioAction(Number(retryAction[1]),retryAction[2],user)??store.acceptanceRetryAction(Number(retryAction[1]),retryAction[2],user));}
         const mobileAck=/^\/api\/mobile\/alerts\/(\d+)\/ack$/.exec(url.pathname);
         if(mobileAck&&req.method==='POST'){if(!device)fail(401,'Подключите телефон заново.');return json(200,ackMobile(store,device.user,device,Number(mobileAck[1])));}
         if(url.pathname==='/api/mobile/sync'&&req.method==='GET'){
@@ -155,7 +157,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         }
         const responseMatch=/^\/api\/bot\/responses\/(\d+)$/.exec(url.pathname);
         if(responseMatch&&req.method==='GET'){check('logs');return json(200,store.getWbResponse(Number(responseMatch[1]),diagnosticActor(user)));}
-        if(url.pathname==='/api/bot/test-alert'&&req.method==='POST'){const input=await body(req);return json(201,store.createTestAlert(input.planId??null,managerActor(user),input.userId??null));}
+        if(url.pathname==='/api/bot/test-alert'&&req.method==='POST'){const input=await body(req);return json(201,store.createTestAlert(input.planId??null,managerActor(user),input.userId??null,input.scenario??'success'));}
         if(url.pathname==='/api/me/alerts'&&req.method==='GET')return json(200,{data:store.userAlerts(user)});
         const alertMatch=/^\/api\/me\/alerts\/(\d+)\/ack$/.exec(url.pathname);
         if(alertMatch&&req.method==='POST')return json(200,store.acknowledgeAlert(Number(alertMatch[1]),user));
@@ -183,6 +185,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
           if(req.method==='GET')return json(200,{settings:store.getBotSettings(managerActor(user)),...store.getBotStatus(managerActor(user),url.searchParams.get('summary')==='1')});
           if(req.method==='POST'){
             const input=await body(req);
+            if(localMode&&input.enabled)fail(403,'В локальном режиме включение бота запрещено.');
             if(demoMode&&input.enabled)fail(400,'Демо не запускает мониторинг. Остановите сервер и запустите npm run dev или npm start.');
             const settings=store.saveBotSettings(input,managerActor(user));
             botWorker?.changed();
@@ -236,7 +239,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         if(!browserUser)fail(401,'Войдите в портал.');
         requirePermission(store,browserUser,'download');
       }
-      const files = { '/':'index.html','/paged-list.js':'paged-list.js','/overview.js':'overview.js','/knowledge.js':'knowledge.js','/permissions.js':'permissions.js','/devices.js':'devices.js','/mobile-history.js':'mobile-history.js','/history-usability.js':'history-usability.js','/help/token-authorization.png':'help/token-authorization.png','/downloads/marshrut.apk':'downloads/marshrut.apk','/notification-audio.js':'notification-audio.js','/app.js':'app.js','/styles.css':'styles.css','/design.css':'design.css','/vendor/tabulator/tabulator.min.js':'vendor/tabulator/tabulator.min.js','/vendor/tabulator/tabulator.min.css':'vendor/tabulator/tabulator.min.css','/favicon.svg':'favicon.svg' };
+      const files = { '/':'index.html','/paged-list.js':'paged-list.js','/overview.js':'overview.js','/knowledge.js':'knowledge.js','/permissions.js':'permissions.js','/devices.js':'devices.js','/mobile-history.js':'mobile-history.js','/history-usability.js':'history-usability.js','/help/token-authorization.png':'help/token-authorization.png','/downloads/marshrut.apk':'downloads/marshrut.apk','/notification-audio.js':'notification-audio.js','/profile-sounds.js':'profile-sounds.js','/app.js':'app.js','/styles.css':'styles.css','/design.css':'design.css','/vendor/tabulator/tabulator.min.js':'vendor/tabulator/tabulator.min.js','/vendor/tabulator/tabulator.min.css':'vendor/tabulator/tabulator.min.css','/favicon.svg':'favicon.svg' };
       const preset=/^\/avatars\/(cat|frog|robot|bear|owl)\.svg$/.test(url.pathname);
       const sound=notificationSounds.some(s=>s.url===url.pathname);
       const file = sound||preset?url.pathname.slice(1):files[url.pathname];
@@ -249,8 +252,9 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
       else res.end();
     }
   });
-  server.on('listening',()=>{if(!demoMode)remainders.start();});
-  server.on('close',()=>remainders.stop());
+  let testTimer;
+  server.on('listening',()=>{if(!demoMode)remainders.start();testTimer=setInterval(()=>{try{store.advanceTestScenarios();}catch(error){console.error('Test alerts:',error.message);}},1000);testTimer.unref();});
+  server.on('close',()=>{clearInterval(testTimer);remainders.stop();});
   return server;
 }
 
@@ -321,7 +325,9 @@ export function seedPreviewDemo(store) {
 }
 
 export async function startPortal() {
+  const localMode=process.platform==='win32'||process.env.LOCAL_MODE==='1';
   const store = openStore(resolve(process.env.DATABASE_FILE || (process.env.DEMO_SEED === '1'?'./data/demo.sqlite':'./data/portal.sqlite')),{timeZone:process.env.PORTAL_TIMEZONE || 'Asia/Yekaterinburg'});
+  if(localMode)store.stopBot('Локальный режим: включение бота запрещено.');
   if (process.env.DEMO_SEED === '1') {
     seedPreviewDemo(store);
     store.stopBot('Демонстрационный режим: мониторинг отключён.');
@@ -332,9 +338,9 @@ export async function startPortal() {
   }
   const botWorker=new BotWorker(store);
   initMobile(store);initFcm(store);const pushWorker=new FcmDispatcher(store);
-  const server = createPortal({store,setupToken:process.env.SETUP_TOKEN,trustProxy:process.env.TRUST_PROXY === '1',botWorker,demoMode:process.env.DEMO_SEED === '1',pushWorker});
+  const server = createPortal({store,setupToken:process.env.SETUP_TOKEN,trustProxy:process.env.TRUST_PROXY === '1',botWorker,demoMode:process.env.DEMO_SEED === '1',pushWorker,localMode});
   const port = Number(process.env.PORT || 3000), host = process.env.HOST || '0.0.0.0';
-  server.listen(port,host,() => {console.log(`Local: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);if(process.env.DEMO_SEED !== '1'){botWorker.start();pushWorker.start();}else console.log('DEMO: monitoring disabled. Use npm run dev for the real worker.');});
+  server.listen(port,host,() => {console.log(`Local: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);if(localMode)console.log('LOCAL: bot and push dispatcher disabled; enabling bot is prohibited.');else if(process.env.DEMO_SEED !== '1'){botWorker.start();pushWorker.start();}else console.log('DEMO: monitoring disabled. Use npm run dev for the real worker.');});
   server.on('error',error => {console.error('Server error:',error.code);store.close();process.exitCode=1;});
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,() => {botWorker.stop();pushWorker.stop();server.close(() => {store.close();process.exit(0);});});
   return {server,store,botWorker};

@@ -1,4 +1,4 @@
-// Development runs the real worker; demonstration is an explicit separate command.
+// Full local portal; Windows startup enforces the server-side bot lock.
 import {existsSync} from 'node:fs';
 delete process.env.DEMO_SEED;
 // Previous dev versions stored user settings in this file. Reuse it only when

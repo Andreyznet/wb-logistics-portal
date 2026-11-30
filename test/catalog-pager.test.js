@@ -67,7 +67,7 @@ test('route lookup uses verified WB payload, signed pagination, coalescing and i
   assert.equal(first.data[0].id,65522);assert.equal(first.data[0].label,'Новосибирск — Абакан');assert.equal(JSON.stringify(first).includes('secret'),false);
   const second=await pager.page({kind:'route',query:'6552',cursor:first.nextCursor});assert.equal(calls[1].body.meta.page_token,'65522');assert.equal(second.data[0].id,65523);assert.equal(second.nextCursor,null);
   await assert.rejects(()=>pager.page({kind:'route',query:'65522',cursor:first.nextCursor}),/устарела/);
-  await assert.rejects(()=>pager.page({kind:'route',query:'abc'}),/цифрами/);
+  await pager.page({kind:'route',query:'Новосибирск'});assert.equal(calls.at(-1).body.data.query,'Новосибирск');
   assert.deepEqual(Object.keys(store.catalogSummary().counts).sort(),['drivers','trailers','vehicles']);assert.equal(store.catalog().drivers.length,0);
   const fallback=createCatalogPager(store,{fetchImpl:async()=>new Response('',{status:401})});const cached=await fallback.page({kind:'route',query:'65522'});assert.equal(cached.source,'saved');assert.match(cached.warning,/401/);assert.equal(cached.data[0].id,65522);
  }finally{store.close();}
@@ -82,4 +82,8 @@ test('route parser rejects invalid IDs, duplicates and missing continuation toke
   {data:{routecars:[row]},meta:{has_next:true,page_token:''}},
   {data:{routecars:[]},meta:{has_next:true,page_token:'next'}}
  ])assert.throws(()=>parseRoutecarPage(payload));
+});
+
+test('route address search supports separate office words and keeps the numeric WB route ID',async()=>{
+ const store=openStore(':memory:');try{store.cacheCatalogRows('route',[{id:65522,name:'СЦ Новосибирск 4 (50181287), СЦ Абакан 2 (300862)'},{id:42,name:'Москва — Казань'}]);const pager=createCatalogPager(store,{fetchImpl:async()=>{throw new Error('WB must not be called without a token');}});const result=await pager.page({kind:'route',query:'Новосибирск Абакан'});assert.deepEqual(result.data.map(r=>r.id),[65522]);assert.equal((await pager.page({kind:'route',query:'АБАКАН'})).data[0].id,65522);assert.equal((await pager.page({kind:'route',query:'300862'})).data[0].id,65522);}finally{store.close();}
 });

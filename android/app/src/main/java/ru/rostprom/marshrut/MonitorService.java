@@ -10,16 +10,17 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class MonitorService extends Service {
-    static final String CH_SERVICE="duty",CH_ALERT="assignments",CH_EVENTS="bot_events",UPDATE="ru.rostprom.marshrut.UPDATE";
+    static final String CH_SERVICE="duty",CH_ALERT="assignments",CH_EVENTS="bot_events",CH_FINAL="manual_action",UPDATE="ru.rostprom.marshrut.UPDATE";
     private ScheduledExecutorService executor;private NotificationManager notifications;private PowerManager.WakeLock wakeLock;
-    private final AlarmPlayer alarm=new AlarmPlayer();private volatile boolean stopped=false;private int networkFailures=0;private volatile long retryAt=0;
+    private final AlarmPlayer alarm=new AlarmPlayer();private volatile boolean stopped=false;private int networkFailures=0;private ConnectionIncident connection;private volatile long retryAt=0;
     private final Set<Integer> shown=ConcurrentHashMap.newKeySet();private boolean scheduled=false;private ScheduledFuture<?> polling;private volatile int latestStartId;
     @Override public void onCreate(){
-        super.onCreate();DeviceAuth.init(this);notifications=getSystemService(NotificationManager.class);
+        super.onCreate();DeviceAuth.init(this);connection=new ConnectionIncident(Prefs.get(this).getLong("networkFailureSince",0),Prefs.get(this).getBoolean("networkFailureNotified",false));notifications=getSystemService(NotificationManager.class);
         NotificationChannel duty=new NotificationChannel(CH_SERVICE,"Фоновая связь",NotificationManager.IMPORTANCE_LOW);duty.setSound(null,null);
         NotificationChannel alerts=new NotificationChannel(CH_ALERT,"Принятые и найденные заявки",NotificationManager.IMPORTANCE_HIGH);alerts.setDescription("Окно с данными и повторяющийся сигнал до подтверждения ОК");alerts.setSound(null,null);alerts.enableVibration(true);
         NotificationChannel events=new NotificationChannel(CH_EVENTS,"Запуск, остановка и ошибки бота",NotificationManager.IMPORTANCE_HIGH);
-        notifications.createNotificationChannels(Arrays.asList(duty,alerts,events));
+        NotificationChannel finalNotice=new NotificationChannel(CH_FINAL,"Итог автоматического принятия",NotificationManager.IMPORTANCE_LOW);finalNotice.setSound(null,null);finalNotice.enableVibration(false);
+        notifications.createNotificationChannels(Arrays.asList(duty,alerts,events,finalNotice));
         wakeLock=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Marshrut:duty");
         wakeLock.setReferenceCounted(false);executor=Executors.newSingleThreadScheduledExecutor();
         ((android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE)).registerDefaultNetworkCallback(networkChanges);
@@ -96,7 +97,7 @@ public final class MonitorService extends Service {
                     PendingIntent tap=PendingIntent.getActivity(this,alertId(id),open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                     PendingIntent ack=PendingIntent.getService(this,alertId(id),new Intent(this,MonitorService.class).setAction("ACK").putExtra("id",id),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                     String text=(p.optBoolean("acceptanceError")?p.optString("message")+"\n":"")+"Маршрут "+p.optString("routeId")+" · WB №"+p.optString("id")+"\n"+p.optString("driver")+"\n"+p.optString("vehicle");
-                    notifications.notify(alertId(id),new Notification.Builder(this,CH_ALERT).setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(tap).setOngoing(true).setCategory(Notification.CATEGORY_EVENT).setVisibility(Notification.VISIBILITY_PRIVATE).addAction(new Notification.Action.Builder(null,"ОК",ack).build()).build());
+                    notifications.notify(alertId(id),new Notification.Builder(this,p.optBoolean("manualRequired")?CH_FINAL:CH_ALERT).setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(tap).setOngoing(true).setCategory(Notification.CATEGORY_EVENT).setVisibility(Notification.VISIBILITY_PRIVATE).addAction(new Notification.Action.Builder(null,p.optBoolean("acceptanceError")&&p.optInt("retryRound")>0?"Открыть": "ОК",p.optBoolean("acceptanceError")&&p.optInt("retryRound")>0?tap:ack).build()).build());
                 }
             }
             queue=Prefs.saveQueue(this,queue);Set<Integer> visible=new HashSet<>();for(int i=0;i<queue.length();i++)visible.add(alertId(queue.getJSONObject(i).getLong("id")));for(int id:current)if(!visible.contains(id))notifications.cancel(id);current=visible;
@@ -104,12 +105,12 @@ public final class MonitorService extends Service {
             Prefs.get(this).edit().putString("revision",data.optString("revision","")).putString("cursor",Long.toString(data.getLong("cursor"))).putString("bot",status).putLong("lastSync",System.currentTimeMillis()).remove("connectionError").apply();
             JSONObject settings=data.getJSONObject("notification");
             if(stopped)return;
-            if(queue.length()>0&&notifications.getNotificationChannel(CH_ALERT).getImportance()!=NotificationManager.IMPORTANCE_NONE){
+            if(queue.length()>0&&!queue.getJSONObject(0).getJSONObject("payload").optBoolean("manualRequired")&&notifications.getNotificationChannel(CH_ALERT).getImportance()!=NotificationManager.IMPORTANCE_NONE){
                 if(Build.VERSION.SDK_INT>=34)startForeground(1,duty(status),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE|ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-                JSONObject first=queue.getJSONObject(0);synchronized(Prefs.class){if(!Prefs.acknowledged(this,first.getLong("id")))alarm.play(this,Long.toString(first.getLong("id")),settings.optString("soundId","pulse-alarm"),settings.optInt("volume",100));else alarm.stop();}
+                JSONObject first=queue.getJSONObject(0);synchronized(Prefs.class){if(!Prefs.acknowledged(this,first.getLong("id")))alarm.play(this,Long.toString(first.getLong("id")),AlertSoundPolicy.choose(first.getJSONObject("payload").optBoolean("manualRequired"),first.getJSONObject("payload").optBoolean("acceptanceError"),settings.optString("soundId","pulse-alarm"),settings.optString("errorSoundId","error-soft")),settings.optInt("volume",100));else alarm.stop();}
             }else{alarm.stop();if(Build.VERSION.SDK_INT>=34)startForeground(1,duty(status),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);}
             notifications.notify(1,duty(status));
-            if(networkFailures>=2)event(99996,"api_recovered","Связь приложения с порталом восстановлена.");networkFailures=0;retryAt=0;
+            if(connection.recovered()){notifications.cancel(299995);event(99996,"api_recovered","Связь приложения с порталом восстановлена.");}Prefs.get(this).edit().remove("networkFailureSince").remove("networkFailureNotified").apply();networkFailures=0;retryAt=0;
             sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()));
             if(pushReady()&&queue.length()==0&&Prefs.get(this).getStringSet("acks",Collections.emptySet()).isEmpty()&&!data.optBoolean("hasMore"))stopSelfResult(syncStartId);
             else if(pushReady()&&(data.optBoolean("hasMore")||!Prefs.get(this).getStringSet("acks",Collections.emptySet()).isEmpty()))executor.execute(this::sync);
@@ -120,7 +121,16 @@ public final class MonitorService extends Service {
         }catch(Exception e){failure(e instanceof java.io.IOException?"Нет связи с порталом. Проверьте интернет.":"Ошибка приложения: "+e.getClass().getSimpleName()+". Обновите приложение и сервер.");}
         finally{if(wakeLock.isHeld())wakeLock.release();}
     }
-    private void failure(String message){if(stopped)return;networkFailures++;retryAt=System.currentTimeMillis()+Math.min(60000,1000L*(1L<<Math.min(networkFailures,6)));Prefs.get(this).edit().putString("connectionError",message).apply();sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()));notifications.notify(1,duty(message));if(networkFailures>=2)event(99995,"network",message);if(pushReady())executor.schedule(this::sync,Math.max(1000,retryAt-System.currentTimeMillis()),TimeUnit.MILLISECONDS);}
+    private void failure(String message){
+        if(stopped)return;networkFailures++;long now=System.currentTimeMillis();boolean warn=connection.failure(now);
+        retryAt=now+(connection.notified?30000:10000);
+        android.content.SharedPreferences.Editor saved=Prefs.get(this).edit().putLong("networkFailureSince",connection.since).putBoolean("networkFailureNotified",connection.notified);
+        if(connection.notified)saved.putString("connectionError",message);saved.apply();
+        sendBroadcast(new Intent(UPDATE).setPackage(getPackageName()));notifications.notify(1,duty(connection.notified?message:"Проверяем связь с порталом…"));
+        if(warn)event(99995,"network",message);
+        if(pushReady())executor.schedule(this::sync,Math.max(1000,retryAt-System.currentTimeMillis()),TimeUnit.MILLISECONDS);
+    }
+
     private final android.net.ConnectivityManager.NetworkCallback networkChanges=new android.net.ConnectivityManager.NetworkCallback(){
         @Override public void onAvailable(android.net.Network network){if(executor!=null&&!executor.isShutdown()&&(scheduled||pushReady())){retryAt=0;PortalApi.cancelWait();executor.execute(MonitorService.this::sync);}}
     };

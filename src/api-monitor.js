@@ -6,7 +6,7 @@ export function monitoredFetch(store, fetchImpl = fetch) {
     const method = options.method || 'GET';
     const parsed = new URL(url);
     const endpoint = method + ' ' + parsed.origin + parsed.pathname.replace(/\/transport-requests\/\d+/g, '/transport-requests/:id');
-    const report = (httpStatus, message) => store.recordApiHealth?.({endpoint, method, httpStatus, message: endpoint+' — '+message});
+    const report = (httpStatus, message) => store.recordApiHealth?.({endpoint, method, httpStatus, url:String(url),requestId:options.archiveRequestId||null,responseId:response?.archiveId||null,message: (httpStatus===403&&method==='GET'&&/\/transport-requests\/\d+$/.test(parsed.pathname)?method+' '+parsed.origin+parsed.pathname:endpoint)+' — '+message});
     let response;
     try { response = await fetchImpl(url, options); }
     catch (error) {

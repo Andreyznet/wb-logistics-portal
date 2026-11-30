@@ -46,14 +46,15 @@ export class FcmDispatcher {
  start(){if(!this.enabled){console.log('FCM: серверный ключ не настроен; доступна резервная связь Android.');return;}console.log('FCM: очередь push-доставки запущена.');this.timer=setInterval(()=>void this.tick(),1000);this.timer.unref();void this.tick();}
  stop(){clearInterval(this.timer);}
  scan(){
+  this.store.activeApiIssues();
   const db=this.store.db,now=this.clock(),read=key=>JSON.parse(db.prepare('SELECT value FROM settings WHERE key=?').get(key).value),write=(key,id)=>db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(id),key);
   db.exec('BEGIN IMMEDIATE');try{
    const alerts=db.prepare('SELECT id,user_id,ack_at FROM acceptance_alerts WHERE id>? ORDER BY id LIMIT 200').all(read('fcm_alert_cursor'));
    const logs=db.prepare('SELECT id,kind,payload FROM bot_logs WHERE id>? ORDER BY id LIMIT 500').all(read('fcm_log_cursor'));
    const insert=db.prepare('INSERT OR IGNORE INTO fcm_outbox(device_id,event_key,kind,created_at) VALUES(?,?,?,?)');
-   const devices=db.prepare('SELECT d.id,d.user_id FROM mobile_devices d JOIN users u ON u.id=d.user_id WHERE d.push_token IS NOT NULL AND d.push_enabled=1 AND d.expires_at>? AND u.blocked=0 AND d.revoked_at IS NULL').all(now);
+   const devices=db.prepare('SELECT d.id,d.user_id,u.role FROM mobile_devices d JOIN users u ON u.id=d.user_id WHERE d.push_token IS NOT NULL AND d.push_enabled=1 AND d.expires_at>? AND u.blocked=0 AND d.revoked_at IS NULL').all(now);
    for(const a of alerts)for(const d of devices)if(!a.ack_at&&d.user_id===a.user_id)insert.run(d.id,'alert:'+a.id,'alert',now);
-   for(const log of logs){if(!['bot_enabled','bot_disabled','poll_failed','api_error','api_recovered'].includes(log.kind))continue;const p=JSON.parse(log.payload);if(['api_error','api_recovered'].includes(log.kind)&&p.notify!==true)continue;for(const d of devices)insert.run(d.id,'log:'+log.id,log.kind,now);}
+   for(const log of logs){if(!['bot_enabled','bot_disabled','poll_failed','api_error','api_recovered','api_issue_closed'].includes(log.kind))continue;const p=JSON.parse(log.payload);if(log.kind==='api_error'&&!this.store.isCurrentApiError(log.id,p))continue;if(['api_error','api_recovered'].includes(log.kind)&&p.notify!==true)continue;for(const d of devices)if(!['api_error','api_recovered','poll_failed'].includes(log.kind)||['admin','super_admin'].includes(d.role))insert.run(d.id,'log:'+log.id,log.kind==='api_issue_closed'?'state_sync':log.kind,now);}
    if(alerts.length)write('fcm_alert_cursor',alerts.at(-1).id);if(logs.length)write('fcm_log_cursor',logs.at(-1).id);
    db.prepare('DELETE FROM fcm_outbox WHERE created_at<?').run(now-86400000);db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}
@@ -62,10 +63,12 @@ export class FcmDispatcher {
   if(!this.enabled||this.busy)return;this.busy=true;
   try{
    this.scan();const db=this.store.db;
-   const jobs=db.prepare("SELECT o.*,d.push_token FROM fcm_outbox o JOIN mobile_devices d ON d.id=o.device_id JOIN users u ON u.id=d.user_id WHERE o.sent_at IS NULL AND o.retry_at<=? AND d.push_token IS NOT NULL AND ((o.kind='access_revoked' AND o.event_key='revoke:'||d.token_hash) OR (o.kind<>'access_revoked' AND d.push_enabled=1 AND d.expires_at>? AND u.blocked=0 AND d.revoked_at IS NULL)) ORDER BY CASE WHEN o.kind='access_revoked' THEN 0 ELSE 1 END,o.id LIMIT 20").all(this.clock(),this.clock());
+   const jobs=db.prepare("SELECT o.*,d.push_token,u.role FROM fcm_outbox o JOIN mobile_devices d ON d.id=o.device_id JOIN users u ON u.id=d.user_id WHERE o.sent_at IS NULL AND o.retry_at<=? AND d.push_token IS NOT NULL AND ((o.kind='access_revoked' AND o.event_key='revoke:'||d.token_hash) OR (o.kind<>'access_revoked' AND d.push_enabled=1 AND d.expires_at>? AND u.blocked=0 AND d.revoked_at IS NULL)) ORDER BY CASE WHEN o.kind='access_revoked' THEN 0 ELSE 1 END,o.id LIMIT 20").all(this.clock(),this.clock());
    for(const job of jobs)try{
     if(job.kind!=='access_revoked'&&!db.prepare('SELECT d.id FROM mobile_devices d JOIN users u ON u.id=d.user_id WHERE d.id=? AND d.revoked_at IS NULL AND u.blocked=0').get(job.device_id))continue;
     if(job.kind==='alert'&&!db.prepare('SELECT id FROM acceptance_alerts WHERE id=? AND ack_at IS NULL').get(Number(job.event_key.slice(6)))){db.prepare('UPDATE fcm_outbox SET sent_at=? WHERE id=?').run(this.clock(),job.id);continue;}
+    if(['api_error','api_recovered','poll_failed'].includes(job.kind)&&!['admin','super_admin'].includes(job.role)){db.prepare('UPDATE fcm_outbox SET sent_at=? WHERE id=?').run(this.clock(),job.id);continue;}
+    if(job.kind==='api_error'){const log=db.prepare('SELECT payload FROM bot_logs WHERE id=?').get(Number(job.event_key.slice(4)));if(!log||!this.store.isCurrentApiError(Number(job.event_key.slice(4)),JSON.parse(log.payload))){db.prepare('UPDATE fcm_outbox SET sent_at=? WHERE id=?').run(this.clock(),job.id);continue;}}
     await this.send(job.push_token,{event:job.event_key,kind:job.kind,...(job.kind==='access_revoked'?{accessHash:job.event_key.slice(7)}:{})});db.prepare('UPDATE fcm_outbox SET sent_at=? WHERE id=?').run(this.clock(),job.id);
    }catch(error){
     if(error.unregistered){db.prepare('UPDATE mobile_devices SET push_token=NULL WHERE id=? AND push_token=?').run(job.device_id,job.push_token);db.prepare('UPDATE fcm_outbox SET sent_at=? WHERE id=?').run(this.clock(),job.id);}

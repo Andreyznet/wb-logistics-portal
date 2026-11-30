@@ -18,7 +18,7 @@ export function previewCurl(id,plan){
   return `curl.exe --request PUT "${API}/${id}/take-by-supplier" --header "Authorization: Bearer $env:WB_TOKEN" --header "Content-Type: application/json" --data-raw '${body}'`;
 }
 export class BotWorker {
-  constructor(store,{fetchImpl=fetch,clock=()=>new Date()}={}){this.version='0.18.3';this.store=store;this.fetchImpl=monitoredFetch(store,fetchImpl);this.clock=clock;this.busy=false;this.controller=null;this.timer=null;this.revision=null;this.nextAt=0;this.lastAttempt=0;this.generation=0;this.failures=0;this.live=new LiveAcceptance(store,this);this.deniedCards=new Map();}
+  constructor(store,{fetchImpl=fetch,clock=()=>new Date()}={}){this.version='0.19.0';this.store=store;this.fetchImpl=monitoredFetch(store,fetchImpl);this.clock=clock;this.busy=false;this.controller=null;this.timer=null;this.revision=null;this.nextAt=0;this.lastAttempt=0;this.generation=0;this.failures=0;this.live=new LiveAcceptance(store,this);this.deniedCards=new Map();}
   start(){this.store.recordBotLog('worker_started',{workerVersion:this.version,message:'Процесс мониторинга запущен. Запросы WB выполняются при включённом боте и активных планах.'});this.store.setBotRuntime({state:'stopped',nextPollAt:null,workerVersion:this.version});const run=()=>this.tick().catch(()=>this.store.setBotRuntime({state:'error',error:'Ошибка процесса мониторинга.'}));this.timer=setInterval(run,1000);this.timer.unref();void run();}
   stop(){clearInterval(this.timer);this.generation++;this.controller?.abort();}
   changed(){this.generation++;this.controller?.abort();this.revision=null;}
@@ -51,11 +51,12 @@ export class BotWorker {
     if(false){this.controller?.abort();this.store.setBotRuntime({state:'outside_schedule',nextPollAt:null});return;}
     const today=localParts(now,config.timeZone).date;
     const plans=this.store.requests().filter(row=>row.status==='waiting'&&!row.accepted_wb_id&&monitoringDue(row,now,config.timeZone));
-    if(!plans.length&&!this.store.pendingAcceptances().length){this.controller?.abort();if(this.lastIdleReason!=='no_plans')this.store.recordBotLog('no_plans',{message:'Нет активных планов с наступившей датой начала мониторинга. Запросы WB не отправляются.'});this.lastIdleReason='no_plans';this.store.setBotRuntime({state:'no_plans',nextPollAt:null});return;}
+    if(!plans.length&&!this.store.pendingAcceptances().some(a=>!this.store.acceptanceRetryJob(a.id)||this.store.acceptanceRetryJob(a.id).state==='waiting')){this.controller?.abort();if(this.lastIdleReason!=='no_plans')this.store.recordBotLog('no_plans',{message:'Нет активных планов с наступившей датой начала мониторинга. Запросы WB не отправляются.'});this.lastIdleReason='no_plans';this.store.setBotRuntime({state:'no_plans',nextPollAt:null});return;}
     this.lastIdleReason=null;
     const exp=(()=>{try{return JSON.parse(Buffer.from(config.token.split('.')[1],'base64url').toString()).exp;}catch{return null;}})();
     if(!config.token||typeof exp==='number'&&exp*1000<=now.getTime()){this.store.stopBot('Токен отсутствует или истёк.');this.store.setBotRuntime({state:'auth_error',error:'Введите действующий токен и включите бота заново.',nextPollAt:null});return;}
-    const due=Math.max(this.nextAt,this.lastAttempt+config.intervalSeconds*1000);
+    const retryDue=Math.min(Infinity,...this.store.scheduledAcceptanceRetries().map(j=>j.due_at));
+    const due=Math.min(retryDue,Math.max(this.nextAt,this.lastAttempt+config.intervalSeconds*1000));
     if(this.busy)return;
     if(now.getTime()<due){this.store.setBotRuntime({state:'waiting',nextPollAt:new Date(due).toISOString(),monitoredRoutes:new Set(plans.map(p=>p.route_id)).size});return;}
     this.busy=true;this.lastAttempt=now.getTime();const generation=this.generation;
@@ -65,19 +66,22 @@ export class BotWorker {
     this.store.setBotRuntime({state:'polling',nextPollAt:null,lastAttemptAt:now.toISOString(),scopes:scopesForLog,workerVersion:this.version,acceptanceEnabled:config.acceptanceEnabled,error:null});
     try{
       await this.live.reconcile(config.token,controller.signal);
+      await this.live.processRetries(config.token,controller.signal,today);
       const payload=await this.get(`${API}?filter=TO_DELIVERY`,config.token,controller.signal);
       const listReceivedAt=this.clock().toISOString();
       if(!Array.isArray(payload?.data)||payload.data.some(r=>!Number.isSafeInteger(r?.transport_request_id)||!Number.isSafeInteger(r?.route_id)||!Object.hasOwn(r,'supplier_id')))throw new PollError('Неожиданная структура списка WB.');
+      this.store.resolveAssignedCardIssues(payload.data);
       if(new Set(payload.data.map(r=>r.transport_request_id)).size!==payload.data.length)throw new PollError('Повторные ID в списке WB.');
       const routes=new Set(plans.map(p=>p.route_id));
       const matches=row=>routes.has(row.route_id);
       const targets=payload.data.filter(row=>matches(row));const candidates=[];let denied=0;
       for(const [id,until]of this.deniedCards)if(until<=now.getTime())this.deniedCards.delete(id);
       for(const row of targets){if(controller.signal.aborted||generation!==this.generation)return;if(row.supplier_id!==null)continue;
+        if(this.store.acceptanceRetryJob(row.transport_request_id))continue;
         if(!this.store.requests().some(p=>p.route_id===row.route_id&&p.status==='waiting'&&!p.accepted_wb_id&&monitoringDue(p,this.clock(),config.timeZone)))continue;
         if(this.deniedCards.has(row.transport_request_id)){denied++;continue;}
-        let result;try{result=await this.get(`${API}/${row.transport_request_id}`,config.token,controller.signal);}catch(error){if(!error.cardDenied)throw error;denied++;if(this.deniedCards.size>=1000)this.deniedCards.delete(this.deniedCards.keys().next().value);this.deniedCards.set(row.transport_request_id,this.clock().getTime()+300000);this.store.recordBotLog('card_access_denied',{id:row.transport_request_id,routeId:row.route_id,httpStatus:403,message:error.message+' Карточка пропущена; повторная проверка через 5 минут. Бот продолжает работу.'});continue;}const card=result?.data;
-        if(!card||card.transport_request_id!==row.transport_request_id||card.route_id!==row.route_id||!Object.hasOwn(card,'supplier_id')||typeof card.request_status!=='string'||typeof card.is_closed!=='boolean'||!card.car_dt||!Number.isFinite(Date.parse(card.car_dt)))throw new PollError('Неожиданная структура карточки WB.');
+        let result;try{result=await this.get(`${API}/${row.transport_request_id}`,config.token,controller.signal);}catch(error){if(controller.signal.aborted)throw error;const plan=plans.filter(p=>p.route_id===row.route_id&&!p.observe_only).sort((a,b)=>a.priority-b.priority||a.id-b.id)[0];if(plan){this.live.failCandidate({id:row.transport_request_id,routeId:row.route_id,carDt:row.car_dt},plan,error);denied++;continue;}if(!error.cardDenied)throw error;denied++;this.deniedCards.set(row.transport_request_id,this.clock().getTime()+300000);this.store.recordBotLog('card_access_denied',{id:row.transport_request_id,routeId:row.route_id,httpStatus:403,message:error.message+' Карточка пропущена; повторная проверка через 5 минут. Бот продолжает работу.'});continue;}const card=result?.data;
+        if(!card||card.transport_request_id!==row.transport_request_id||card.route_id!==row.route_id||!Object.hasOwn(card,'supplier_id')||typeof card.request_status!=='string'||typeof card.is_closed!=='boolean'||!card.car_dt||!Number.isFinite(Date.parse(card.car_dt))){const error=new PollError('Неожиданная структура карточки WB.');const plan=plans.filter(p=>p.route_id===row.route_id&&!p.observe_only).sort((a,b)=>a.priority-b.priority||a.id-b.id)[0];if(!plan)throw error;this.live.failCandidate({id:row.transport_request_id,routeId:row.route_id,carDt:row.car_dt},plan,error);continue;}
         if(matches(card)&&card.request_status==='created'&&card.is_closed===false&&card.supplier_id===null){
           const candidate={id:card.transport_request_id,routeId:card.route_id,carDt:card.car_dt,routeName:card.route_name||'',cubature:card.cubature_value??null,pricePerKm:card.price_per_km??null,distanceKm:card.distance_km??null};
           candidates.push(candidate);
@@ -93,7 +97,7 @@ export class BotWorker {
         candidate.previewNote=candidate.curl?(!candidate.observeOnly?'Команда сформирована; результат реального запроса — в журнале принятия.':'Только текст команды. Запрос принятия не отправлен.'):'Команда не сформирована: требуется подтвердить поле прицепа в API WB.';
       }
       const events=this.store.recordBotCandidates(candidates,{source:`${API}?filter=TO_DELIVERY`,method:'GET',receivedAt:listReceivedAt,candidateIds:candidates.map(c=>c.id),response:payload});
-      for(const candidate of candidates){if(controller.signal.aborted||generation!==this.generation)break;await this.live.take(candidate,config.token,controller.signal,today);}
+      for(const candidate of candidates){if(controller.signal.aborted||generation!==this.generation)break;try{await this.live.take(candidate,config.token,controller.signal,today);}catch(error){if(!controller.signal.aborted&&!this.store.acceptanceRetryJob(candidate.id)){const plan=plans.find(p=>p.id===candidate.planId);if(plan)this.live.failCandidate(candidate,plan,error);}if(error.delay)throw error;}}
       this.store.recordBotLog('poll_completed',{routes:[...new Set(plans.map(p=>p.route_id))],total:payload.data.length,targetRecords:targets.length,routeSummary:[...routes].map(routeId=>({routeId,records:targets.filter(r=>r.route_id===routeId).map(r=>({id:r.transport_request_id,supplierId:r.supplier_id,status:r.request_status??null}))})),candidates:candidates.length,newEvents:events,deniedCards:denied});this.failures=0;this.nextAt=this.clock().getTime()+config.intervalSeconds*1000;
       this.store.setBotRuntime({state:'waiting',lastSuccessAt:this.clock().toISOString(),nextPollAt:new Date(this.nextAt).toISOString(),total:payload.data.length,targetRecords:targets.length,candidates:candidates.length,newEvents:events,monitoredRoutes:new Set(plans.map(p=>p.route_id)).size,deniedCards:denied,warning:denied?'Нет доступа к карточкам: '+denied+'. Они пропущены; мониторинг остальных продолжается.':null,error:null});
     }catch(error){if(controller.signal.aborted||generation!==this.generation)return;

@@ -29,3 +29,18 @@ Mirror credits: https://github.com/gopherbone/deadball/blob/main/docs/CREDITS.md
 Converted from IMA ADPCM WAV to PCM 16-bit WAV for browser compatibility. No other editing.
 
 manifest.json contains file sizes, durations, sample rates, peaks and SHA-256 checksums.
+
+
+## Kenney Interface Sounds — CC0 1.0 (downloaded 2026-11-30)
+
+Creator: Kenney. Official pack and license: https://kenney.nl/assets/interface-sounds (CC0).
+License: https://creativecommons.org/publicdomain/zero/1.0/
+Unmodified audio mirror: https://cc0-sounds.exi.software/collection/kenney_interfacesounds/
+
+| Local file | Original file |
+|---|---|
+| error-soft.ogg | Audio/error_001.ogg |
+| error-buzzer.ogg | Audio/error_003.ogg |
+| error-digital.ogg | Audio/error_006.ogg |
+
+The same audio is included under Android res/raw with underscores replacing hyphens.

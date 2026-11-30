@@ -25,7 +25,7 @@ test('FCM propagates browser acknowledgement instead of replaying acknowledged a
   await worker.tick();await worker.tick();
   assert.deepEqual(sent,[{token:'owner-fcm-registration-token',data:{event:'ack:'+alert.id,kind:'alert_ack'}}]);
   store.recordBotLog('bot_enabled',{message:'started'});store.recordBotLog('api_error',{notify:true,message:'private technical detail'});
-  await worker.tick();assert.equal(sent.length,5);assert.ok(!JSON.stringify(sent).includes('private technical detail'));
+  await worker.tick();assert.equal(sent.length,4);assert.equal(sent.filter(e=>e.data.kind==='api_error').length,1);assert.equal(sent.find(e=>e.data.kind==='api_error').token,'owner-fcm-registration-token');assert.ok(!JSON.stringify(sent).includes('private technical detail'));
  }finally{store.close();}
 });
 test('FCM retries transient failures and invalidates expired registration tokens',async()=>{
@@ -62,4 +62,13 @@ test('HTTP v1 sender signs OAuth assertions, caches credentials and sends high p
   });
   await send('test-device',{event:'alert:123',kind:'alert'});await send('test-device',{event:'alert:123',kind:'alert'});assert.equal(authCalls,1);assert.equal(messageCalls,2);
  }finally{rmSync(file);rmdirSync(dir);}
+});
+
+test('queued stale card error is suppressed and a silent state sync replaces it',async()=>{
+ const {store,owner}=fixture();try{store.saveBotSettings({...store.getBotSettings(owner),enabled:true,supplierId:10,token:'fake-test-token'},owner);const sent=[],worker=new FcmDispatcher(store,{send:async(token,data)=>sent.push(data)});store.recordApiHealth({endpoint:'GET https://logistics.wb.ru/transport-requests-service/api/v1/transport-requests/123',method:'GET',httpStatus:403,message:'denied'});worker.scan();assert.ok(store.db.prepare("SELECT 1 FROM fcm_outbox WHERE kind='api_error'").get());store.resolveAssignedCardIssues([{transport_request_id:123,supplier_id:10}]);await worker.tick();assert.ok(sent.length>0);assert.ok(sent.every(p=>p.kind==='state_sync'));assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM fcm_outbox WHERE kind='api_error' AND sent_at IS NULL").get().n,0);
+ }finally{store.close();}
+});
+
+test('queued API diagnostics are dropped after a role changes to logist',async()=>{
+ const {store,owner}=fixture();try{const sent=[],worker=new FcmDispatcher(store,{send:async(token,data)=>sent.push({token,data})});store.recordBotLog('api_error',{notify:true,message:'private'});worker.scan();store.db.prepare("UPDATE users SET role='logist' WHERE id=?").run(owner.id);await worker.tick();assert.equal(sent.filter(e=>e.data.kind==='api_error').length,0);}finally{store.close();}
 });

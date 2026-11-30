@@ -8,9 +8,9 @@ import vm from 'node:vm';
 
 test('portal notifies Android about completed login and logout without sending cookies or passwords to JavaScript bridge',()=>{
  const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8'),calls=[];
- const context=vm.createContext({state:{user:{id:7}},window:{MarshrutSession:{signedIn:id=>calls.push(id),signedOut:()=>calls.push('out')}}});
+ const context=vm.createContext({state:{session:{user:{id:7}},user:{id:7}},window:{MarshrutSession:{signedIn:id=>calls.push(id),signedOut:()=>calls.push('out')}}});
  vm.runInContext(source.slice(source.indexOf('function syncAndroidSession()'),source.indexOf('async function boot()')),context);
- vm.runInContext('syncAndroidSession();state.user=null;syncAndroidSession()',context);assert.deepEqual(calls,['7','out']);
+ vm.runInContext('syncAndroidSession();state.session={user:null};state.user=null;syncAndroidSession()',context);assert.deepEqual(calls,['7','out']);
 });
 
 test('waiting phone receives a new test alert promptly, and disconnected waits release resources',async()=>{

@@ -96,3 +96,16 @@ test('history download URL is one export request retaining table search, period 
  vm.runInContext("historyTable=()=>({getFilters:()=>[{field:'http',value:'200'}],getSorters:()=>[{field:'time',dir:'asc'}]});historyRanges.logs={q:'65522',from:'2026-11-25T00:00:00Z'}",context);
  const url=vm.runInContext("historyExportUrl('logs')",context),parsed=new URL(url,'http://localhost');assert.equal(parsed.pathname,'/portal-api/bot/history/logs/export');assert.equal(parsed.searchParams.has('page'),false);assert.equal(parsed.searchParams.has('size'),false);assert.equal(parsed.searchParams.get('q'),'65522');assert.equal(JSON.parse(parsed.searchParams.get('sorters'))[0].dir,'asc');assert.equal(JSON.parse(parsed.searchParams.get('filters'))[0].value,'200');
 });
+
+test('incident journal retains failures and recovery, excludes routine polls and exports the same scope',()=>{
+ const {store,admin}=setup();try{
+ const insert=store.db.prepare('INSERT INTO bot_logs(kind,payload,created_at) VALUES(?,?,?)');
+ for(const kind of ['poll_completed','request_failed','api_recovered','response_received','acceptance_error'])insert.run(kind,JSON.stringify({message:kind}),iso(0));
+ const result=store.botHistoryPage('logs',{scope:'incidents'},admin);
+ assert.equal(result.total,3);
+ assert.deepEqual(new Set(result.data.map(row=>row.kind)),new Set(['request_failed','api_recovered','acceptance_error']));
+ assert.equal([...store.botHistoryExport('logs',{scope:'incidents'},admin).rows()].length,3);
+ assert.equal(store.botHistoryPage('logs',{scope:'incidents',filters:JSON.stringify([{field:'event',type:'=',value:'request_failed'}])},admin).total,1);
+ assert.equal(store.botHistoryPage('logs',{},admin).total,5);
+ }finally{store.close();}
+});

@@ -28,6 +28,9 @@ export function createBotHistory(db,fail,cleanupResponses=()=>{}){
   const maxId=input.maxId==null?db.prepare('SELECT COALESCE(max(id),0) AS id FROM '+table).get().id:Number(input.maxId);
   if(!Number.isSafeInteger(maxId)||maxId<0)fail(400,'Некорректная граница журнала.');
   const clauses=['e.id<=?'],args=[maxId];
+  if(input.scope&&input.scope!=='incidents')fail(400,'Неизвестный режим журнала.');
+  if(input.scope==='incidents')clauses.push("e.kind IN ('api_error','api_recovered','api_issue_closed','request_failed','poll_failed','acceptance_error','acceptance_retry_scheduled','acceptance_retry_exhausted','acceptance_success','response_archive_failed','card_access_denied')");
+
   if(input.logId!=null){const id=Number(input.logId);if(kind!=='logs'||!Number.isSafeInteger(id)||id<=0)fail(400,'Некорректный ID события.');clauses.push('e.id=?');args.push(id);}
   for(const [key,op]of [['from','>='],['to','<=']])if(input[key]){
    if(typeof input[key]!=='string'||!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d\d:\d\d)$/.test(input[key])||!Number.isFinite(Date.parse(input[key])))fail(400,'Некорректная дата журнала.');
@@ -41,7 +44,7 @@ export function createBotHistory(db,fail,cleanupResponses=()=>{}){
   if(input.q){if(typeof input.q!=='string'||input.q.length>200)fail(400,'Слишком длинный поиск.');contains("e.kind||' '||e.payload",input.q);}
   let filters=[],sorters=[];try{filters=JSON.parse(input.filters||'[]');sorters=JSON.parse(input.sorters||'[]');}catch{fail(400,'Некорректные фильтры.');}
   if(!Array.isArray(filters)||filters.length>10||!Array.isArray(sorters)||sorters.length>5)fail(400,'Некорректные фильтры.');
-  for(const f of filters){if(!f||!Object.hasOwn(fields,f.field)||typeof f.value!=='string'||f.value.length>200)fail(400,'Некорректный фильтр.');contains(fields[f.field],f.value);}
+  for(const f of filters){if(!f||!Object.hasOwn(fields,f.field)||typeof f.value!=='string'||f.value.length>200)fail(400,'Некорректный фильтр.');if(f.field==='event'&&f.type==='='){clauses.push('e.kind=?');args.push(f.value);}else contains(fields[f.field],f.value);}
   const order=sorters.map(s=>{if(!s||!Object.hasOwn(fields,s.field)||!['asc','desc'].includes(s.dir))fail(400,'Некорректная сортировка.');return fields[s.field]+' '+s.dir;});order.push('e.id DESC');
   const join=kind==='events'?" LEFT JOIN bot_acceptance_results r ON r.id=json_extract(CASE WHEN json_valid(e.payload) THEN e.payload ELSE '{}' END,'$.id')":'',where=clauses.length?' WHERE '+clauses.join(' AND '):'';
   const total=db.prepare('SELECT count(*) AS n FROM '+table+' e'+join+where).get(...args).n;

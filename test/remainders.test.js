@@ -69,3 +69,18 @@ test('successful acceptance freezes containers per plan; future reports and dupl
 test('stock snapshot distinguishes zero from unavailable and rejects another company cache',async()=>{
  const {captureRemainders}=await import('../src/remainder-snapshot.js');const {createHash}=await import('node:crypto');const store=openStore(':memory:');try{store.cacheCatalogRows('route',[{id:65522,name:'А (1), Б (2)'}]);const config={token:'secret',supplierId:10},scope=createHash('sha256').update('secret:10').digest('hex');assert.equal(captureRemainders(store.db,config,65522,2000).containers,null);store.db.prepare("INSERT INTO settings(key,value) VALUES('remainders_cache',?)").run(JSON.stringify({scope,fetchedAt:1000,data:{'1:2':{containers:0}}}));assert.equal(captureRemainders(store.db,config,65522,2000).containers,0);assert.equal(captureRemainders(store.db,{...config,supplierId:20},65522,2000).containers,null);}finally{store.close();}
 });
+
+test('new plan reuses fresh configured cache, refreshes expired data and tolerates WB failures',async()=>{
+ const store=openStore(':memory:');try{
+ const admin=store.addUser({username:'admin',name:'Admin',password:'testing-password-123'},null,true);
+ let time=1000000,calls=0,status=200;
+ const service=createRemainders(store,{clock:()=>time,fetchImpl:async()=>{calls++;return new Response(JSON.stringify(payload),{status,headers:{'content-type':'application/json'}});}});
+ await service.refreshForNewPlan();assert.equal(calls,0);
+ store.saveBotSettings({...store.getBotSettings(admin),token:'test-token-value',remaindersIntervalMinutes:1},admin);
+ await Promise.all([service.refreshForNewPlan(),service.refreshForNewPlan()]);assert.equal(calls,1);
+ time+=59999;await service.refreshForNewPlan();assert.equal(calls,1);
+ time++;await service.refreshForNewPlan();assert.equal(calls,2);
+ time+=60000;status=503;const saved=await service.refreshForNewPlan();assert.equal(calls,3);assert.equal(saved.stale,true);assert.equal(saved.fetchedAt,time-60000);
+ await service.refreshForNewPlan();assert.equal(calls,3);
+ }finally{store.close();}
+});

@@ -46,9 +46,14 @@ export function createRemainders(store,{fetchImpl=fetch,clock=Date.now}={}){
    store.db.prepare("INSERT INTO settings(key,value) VALUES('remainders_cache',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify({scope:initialScope,fetchedAt:clock(),data}));return snapshot();
   })();try{return await pending;}finally{pending=null;}
  }
+ async function refreshForNewPlan(){
+  const saved=read();
+  if(!store.botConfig().token||(saved&&clock()-saved.fetchedAt<interval()))return snapshot();
+  try{return await refresh({force:true});}catch{return snapshot();}
+ }
  async function autoRefresh(){if(!eligible()||clock()<nextDue())return;lastAutoAttempt=clock();try{await refresh({force:true});}catch{/* Keep cached data and retry after the configured interval. */}}
  function schedule(){if(!autoRunning)return;const delay=eligible()?Math.min(60000,Math.max(1000,nextDue()-clock())):60000;timer=setTimeout(async()=>{try{await autoRefresh();}finally{schedule();}},delay);timer.unref?.();}
  function start(){if(autoRunning)return;autoRunning=true;schedule();}
  function stop(){autoRunning=false;clearTimeout(timer);timer=null;}
- return {snapshot,refresh,autoRefresh,start,stop};
+ return {snapshot,refresh,refreshForNewPlan,autoRefresh,start,stop};
 }

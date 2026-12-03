@@ -29,7 +29,7 @@ test('HTTP stock endpoints require request access and use one shared WB fetch fo
 });
 
 test('automatic refresh runs once per 15 minutes only with active plans; errors back off and manual refresh postpones schedule',async()=>{
- const store=openStore(':memory:');let service;try{const admin=store.addUser({username:'admin',name:'Admin',password:'testing-password-123'},null,true);store.saveBotSettings({...store.getBotSettings(admin),token:'test-token-value'},admin);let time=1000000,calls=0,status=200;
+ const store=openStore(':memory:');let service;try{const admin=store.addUser({username:'admin',name:'Admin',password:'testing-password-123'},null,true);store.saveBotSettings({...store.getBotSettings(admin),token:'test-token-value'},admin);store.cacheCatalogRows('route',[{id:65522,name:'А (50181287), Б (300862)'}]);let time=1000000,calls=0,status=200;
  service=createRemainders(store,{clock:()=>time,fetchImpl:async()=>{calls++;return new Response(JSON.stringify(payload),{status,headers:{'content-type':'application/json'}});}});service.start();await service.autoRefresh();assert.equal(calls,0);assert.equal(service.snapshot().nextRefreshAt,null);
  store.db.prepare("INSERT INTO requests(route_id,service_date,driver_id,vehicle_id,driver_label,vehicle_label,status,created_by,created_at,updated_at) VALUES(65522,'2026-11-28',1,2,'Driver','Truck','waiting',?,?,?)").run(admin.id,'2026-11-28','2026-11-28');await service.autoRefresh();assert.equal(calls,1);assert.equal(service.snapshot().nextRefreshAt,time+900000);time+=899999;await service.autoRefresh();assert.equal(calls,1);time++;status=503;await service.autoRefresh();assert.equal(calls,2);assert.equal(service.snapshot().nextRefreshAt,time+900000);time+=60000;await service.autoRefresh();assert.equal(calls,2);assert.equal(service.snapshot().fetchedAt,1000000);
  status=200;await service.refresh();assert.equal(calls,3);assert.equal(service.snapshot().nextRefreshAt,time+900000);store.db.prepare("UPDATE requests SET status='paused'").run();time+=900000;await service.autoRefresh();assert.equal(calls,3);assert.equal(service.snapshot().nextRefreshAt,null);service.stop();assert.equal(service.snapshot().nextRefreshAt,null);
@@ -52,6 +52,7 @@ test('remainder interval defaults to 15, validates 1–60, persists for managers
 });
 test('automatic interval changes apply without restart; one-minute refresh bypasses five-minute cache',async()=>{
  const store=openStore(':memory:');try{const admin=store.addUser({username:'root',name:'Admin',password:'testing-password-123'},null,true);store.saveBotSettings({...store.getBotSettings(admin),token:'test-token-value',remaindersIntervalMinutes:1},admin);
+ store.cacheCatalogRows('route',[{id:65522,name:'А (50181287), Б (300862)'}]);
  store.db.prepare("INSERT INTO requests(route_id,service_date,driver_id,vehicle_id,driver_label,vehicle_label,status,created_by,created_at,updated_at) VALUES(65522,'2026-11-28',1,2,'Driver','Truck','waiting',?,?,?)").run(admin.id,'2026-11-28','2026-11-28');let time=1000000,calls=0;const service=createRemainders(store,{clock:()=>time,fetchImpl:async()=>{calls++;return new Response(JSON.stringify(payload),{headers:{'content-type':'application/json'}});}});
  await service.autoRefresh();assert.equal(calls,1);time+=59999;await service.autoRefresh();assert.equal(calls,1);time++;await service.autoRefresh();assert.equal(calls,2);assert.equal(service.snapshot().autoRefreshMinutes,1);
  store.saveBotSettings({...store.getBotSettings(admin),remaindersIntervalMinutes:60},admin);time+=60000;await service.autoRefresh();assert.equal(calls,2);assert.equal(service.snapshot().autoRefreshMinutes,60);time+=59*60000;await service.autoRefresh();assert.equal(calls,3);
@@ -83,4 +84,55 @@ test('new plan reuses fresh configured cache, refreshes expired data and tolerat
  time+=60000;status=503;const saved=await service.refreshForNewPlan();assert.equal(calls,3);assert.equal(saved.stale,true);assert.equal(saved.fetchedAt,time-60000);
  await service.refreshForNewPlan();assert.equal(calls,3);
  }finally{store.close();}
+});
+
+function routeFixture(){
+ const store=openStore(':memory:');const admin=store.addUser({username:'root',name:'Root',password:'testing-password-123'},null,true);
+ store.saveBotSettings({...store.getBotSettings(admin),token:'test-token-value'},admin);
+ store.cacheCatalogRows('route',[{id:65522,name:'А (50181287), Б (300862)'},{id:65523,name:'А (50181287), В (218616)'}]);
+ for(const id of [65522,65523])store.db.prepare("INSERT INTO requests(route_id,service_date,driver_id,vehicle_id,driver_label,vehicle_label,status,created_by,created_at,updated_at) VALUES(?,'2026-11-28',1,2,'Driver','Truck','waiting',?,?,?)").run(id,admin.id,'2026-11-28','2026-11-28');
+ let time=1000000,calls=0,count=32;
+ const service=createRemainders(store,{clock:()=>time,fetchImpl:async()=>{calls++;const body=structuredClone(payload);body.data[1].route_legs[0].contents[0].container_count=count;return new Response(JSON.stringify(body),{headers:{'content-type':'application/json'}});}});
+ return {store,service,advance:ms=>time+=ms,count:value=>count=value,get time(){return time;},get calls(){return calls;}};
+}
+test('directions keep independent values, timestamps and automatic deadlines across service restarts',async()=>{
+ const f=routeFixture();try{
+ await f.service.refresh({force:true,routeId:65522});const first=f.time;
+ assert.equal(f.service.snapshot().data[65522].containers,32);assert.equal(f.service.snapshot().data[65523],null);
+ f.advance(300000);await f.service.refresh({force:true,routeId:65523});const second=f.time;
+ assert.equal(f.service.snapshot().routeMeta[65522].fetchedAt,first);assert.equal(f.service.snapshot().routeMeta[65523].fetchedAt,second);
+ f.count(99);f.advance(600000);await f.service.autoRefresh();let state=f.service.snapshot();
+ assert.equal(f.calls,3);assert.equal(state.data[65522].containers,99);assert.equal(state.routeMeta[65523].fetchedAt,second);
+ f.advance(300000);await f.service.autoRefresh();state=f.service.snapshot();assert.equal(f.calls,4);assert.equal(state.routeMeta[65522].fetchedAt,first+900000);assert.equal(state.routeMeta[65523].fetchedAt,second+900000);
+ const restored=createRemainders(f.store,{clock:()=>f.time,fetchImpl:async()=>{throw new Error('No request expected');}});assert.deepEqual(restored.snapshot().routeMeta,state.routeMeta);
+ }finally{f.store.close();}
+});
+test('simultaneous directions share one network request and paused routes are excluded from automatic updates',async()=>{
+ const f=routeFixture();try{
+ await Promise.all([f.service.refresh({force:true,routeId:65522}),f.service.refresh({force:true,routeId:65523})]);assert.equal(f.calls,1);
+ f.advance(900000);await f.service.autoRefresh();assert.equal(f.calls,2);const at=f.time;
+ f.store.db.prepare("UPDATE requests SET status='paused' WHERE route_id=65523").run();f.advance(900000);await f.service.autoRefresh();assert.equal(f.calls,3);assert.equal(f.service.snapshot().routeMeta[65523].fetchedAt,at);assert.equal(f.service.snapshot().routeMeta[65522].fetchedAt,f.time);
+ }finally{f.store.close();}
+});
+test('creating a plan refreshes only its direction and reuses a just-received report for another direction',async()=>{
+ const f=routeFixture();try{
+ await f.service.refreshForNewPlan(65522);const at=f.time;assert.equal(f.calls,1);
+ f.advance(1000);await f.service.refreshForNewPlan(65523);assert.equal(f.calls,1);assert.equal(f.service.snapshot().routeMeta[65523].fetchedAt,at);
+ f.advance(900000);await f.service.refreshForNewPlan(65523);assert.equal(f.calls,2);assert.equal(f.service.snapshot().routeMeta[65522].fetchedAt,at);
+ await assert.rejects(()=>f.service.refresh({force:true,routeId:'invalid'}),/маршрут/);assert.equal(f.calls,2);
+ const {captureRemainders}=await import('../src/remainder-snapshot.js');assert.equal(captureRemainders(f.store.db,f.store.botConfig(),65522,f.time).fetchedAt,at);
+ }finally{f.store.close();}
+});
+
+test('stock network failures retry after 20 seconds; rate limiting still honors Retry-After',async()=>{
+ const f=routeFixture();try{
+ let now=1000000,calls=0,mode='network';
+ const service=createRemainders(f.store,{clock:()=>now,fetchImpl:async()=>{calls++;if(mode==='network')throw new Error('simulated outage');if(mode==='rate')return new Response('',{status:429,headers:{'Retry-After':'180'}});return Response.json(payload);}});
+ await service.autoRefresh();assert.equal(calls,1);
+ now+=19999;await service.autoRefresh();assert.equal(calls,1);
+ now++;await service.autoRefresh();assert.equal(calls,2);
+ now+=20000;mode='rate';await service.autoRefresh();assert.equal(calls,3);
+ now+=20000;await service.autoRefresh();assert.equal(calls,3);
+ now+=160000;mode='ok';await service.autoRefresh();assert.equal(calls,4);assert.equal(service.snapshot().data[65522].containers,32);
+ }finally{f.store.close();}
 });

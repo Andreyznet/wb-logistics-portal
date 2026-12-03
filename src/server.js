@@ -120,7 +120,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         if(path==='/api/activity')check('activity');
         if(path==='/api/dashboard')check('dashboard');
         if(path==='/api/knowledge')check('knowledge');
-        if(path==='/api/requests/remainders'||path==='/api/requests/remainders/refresh'){check('requests');if(path.endsWith('/refresh')&&method==='POST')return json(200,await remainders.refresh({force:true}));if(!path.endsWith('/refresh')&&method==='GET')return json(200,remainders.snapshot());fail(405,'Метод не поддерживается.');}
+        if(path==='/api/requests/remainders'||path==='/api/requests/remainders/refresh'){check('requests');if(path.endsWith('/refresh')&&method==='POST')return json(200,await remainders.refresh({force:true,routeId:(await body(req)).routeId??null}));if(!path.endsWith('/refresh')&&method==='GET')return json(200,remainders.snapshot());fail(405,'Метод не поддерживается.');}
         if(path==='/api/requests')check(method==='GET'?'requests':'requests.create');
         if(/^\/api\/requests\/\d+(?:\/status|\/watch)?$/.test(path)&&method==='POST')check(path.endsWith('/watch')?'requests.watch':path.endsWith('/status')?'requests.status':'requests.edit');
         if(path==='/api/users'||/^\/api\/users\/\d+$/.test(path))check(method==='GET'?'users':'users.manage');
@@ -222,7 +222,7 @@ export function createPortal({ store, setupToken = '', trustProxy = false, botWo
         if(url.pathname==='/api/catalog/page'&&req.method==='GET')return json(200,await catalogPager.page({kind:url.searchParams.get('kind'),query:url.searchParams.get('query')||'',cursor:url.searchParams.get('cursor')||null}));
         if (url.pathname === '/api/catalog' && req.method === 'GET') return json(200,store.catalog());
         if (url.pathname === '/api/requests' && req.method === 'GET') return json(200,{data:store.requests(user)});
-        if (url.pathname === '/api/requests' && req.method === 'POST') {const data=store.saveRequest(await body(req),user);if(!demoMode)await remainders.refreshForNewPlan();return json(201,{data});}
+        if (url.pathname === '/api/requests' && req.method === 'POST') {const data=store.saveRequest(await body(req),user);if(!demoMode)await remainders.refreshForNewPlan(data.route_id);return json(201,{data});}
         const watchMatch=/^\/api\/requests\/(\d+)\/watch$/.exec(url.pathname);
         if(watchMatch&&req.method==='POST'){const input=await body(req);return json(200,store.watchRequest(Number(watchMatch[1]),input.enabled,user));}
         const match = /^\/api\/requests\/(\d+)(\/status)?$/.exec(url.pathname);

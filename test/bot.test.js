@@ -201,3 +201,14 @@ test('forbidden list and unauthorized detail still stop monitoring with specific
  for(const code of [401,403]){const {store,admin}=init();try{addPlan(store,admin);config(store,admin,{enabled:true});const worker=new BotWorker(store,{fetchImpl:async()=>Response.json({error:{message:'Access denied'}},{status:code})});await worker.tick();assert.equal(store.botConfig().enabled,false);assert.match(store.getBotStatus(admin).runtime.error,new RegExp('HTTP '+code));}finally{store.close();}}
  const {store,admin}=init();try{addPlan(store,admin);config(store,admin,{enabled:true});const worker=new BotWorker(store,{fetchImpl:async url=>url.endsWith('TO_DELIVERY')?Response.json({data:[{transport_request_id:100,route_id:61373,supplier_id:null}]}):Response.json({error:{message:'Unauthorized'}},{status:401})});await worker.tick();assert.equal(store.botConfig().enabled,false);assert.match(store.getBotStatus(admin).runtime.error,/401/);}finally{store.close();}
 });
+
+test('list network failures retry 20 seconds after failure without escalating to minute-long pauses',async()=>{
+ const {store,admin}=init();let now=new Date(),calls=0,broken=true;
+ try{addPlan(store,admin);config(store,admin,{enabled:true,requestsPerMinute:12});
+ const worker=new BotWorker(store,{clock:()=>now,fetchImpl:async()=>{calls++;if(broken)throw new Error('simulated connection failure');return Response.json({data:[]});}});
+ await worker.tick();assert.equal(calls,1);assert.equal(Date.parse(store.getBotStatus(admin).runtime.nextPollAt),now.getTime()+20000);
+ now=new Date(now.getTime()+19999);await worker.tick();assert.equal(calls,1);
+ now=new Date(now.getTime()+1);await worker.tick();assert.equal(calls,2);assert.equal(Date.parse(store.getBotStatus(admin).runtime.nextPollAt),now.getTime()+20000);
+ broken=false;now=new Date(now.getTime()+20000);await worker.tick();assert.equal(calls,3);assert.equal(worker.failures,0);
+ }finally{store.close();}
+});

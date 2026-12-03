@@ -17,6 +17,7 @@ export function createCatalogPager(store,{fetchImpl=fetch,clock=()=>Date.now()}=
   if(kind==='route'){if(!query)return {data:[],nextCursor:null,source:'saved'};}
   const config=store.botConfig(),scope=hash(config.token+'|'+config.supplierId),next=cursor?unpack(cursor,scope,kind,query):null;
   if(next&&typeof next==='object'&&Number.isSafeInteger(next.savedOffset)&&next.savedOffset>=0)return savedPage(kind,query,next.savedOffset,scope,next.warning);
+  if(kind==='route'&&Array.from(query).length<3)return savedPage(kind,query,0,scope,'Для поиска в WB введите минимум 3 символа.');
   if(!config.token){const offset=next??0;if(!Number.isSafeInteger(offset)||offset<0)fail(400,'Некорректная страница.');const result=store.catalogPage(kind,query,offset);return {data:result.data,nextCursor:result.hasMore?pack({scope,kind,query,cursor:offset+30}):null,source:'saved'};}
   const api=makeDirectoryApi({logisticsHeaders:{Authorization:'Bearer '+config.token},driveHeaders:{Authorization:'Bearer '+config.token}},fetchImpl);
   if(kind==='route')return remember(hash(scope+'|'+kind+'|'+query+'|'+(cursor||'')),async()=>{

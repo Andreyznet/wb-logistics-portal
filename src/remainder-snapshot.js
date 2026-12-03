@@ -14,8 +14,8 @@ export function captureRemainders(db,config,routeId,capturedAt){
   const saved=JSON.parse(record.value),pair=routeOffices(JSON.parse(route.payload));
   const scope=createHash('sha256').update((config.token||'')+':'+config.supplierId).digest('hex');
   if(saved.scope!==scope||!pair)return unavailable;
-  const value=saved.data?.[pair.join(':')];
-  if(!value||!Number.isSafeInteger(value.containers)||value.containers<0||!Number.isFinite(saved.fetchedAt)||saved.fetchedAt>capturedAt)return unavailable;
-  return {containers:value.containers,fetchedAt:saved.fetchedAt,reportedAt:value.reportedAt||null,capturedAt};
+  const key=pair.join(':'),value=saved.data?.[key],fetchedAt=saved.routeFetchedAt?saved.routeFetchedAt[key]:saved.fetchedAt;
+  if(!value||!Number.isSafeInteger(value.containers)||value.containers<0||!Number.isFinite(fetchedAt)||fetchedAt>capturedAt)return unavailable;
+  return {containers:value.containers,fetchedAt,reportedAt:value.reportedAt||null,capturedAt};
  }catch{return unavailable;}
 }

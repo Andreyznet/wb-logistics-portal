@@ -87,3 +87,13 @@ test('route parser rejects invalid IDs, duplicates and missing continuation toke
 test('route address search supports separate office words and keeps the numeric WB route ID',async()=>{
  const store=openStore(':memory:');try{store.cacheCatalogRows('route',[{id:65522,name:'СЦ Новосибирск 4 (50181287), СЦ Абакан 2 (300862)'},{id:42,name:'Москва — Казань'}]);const pager=createCatalogPager(store,{fetchImpl:async()=>{throw new Error('WB must not be called without a token');}});const result=await pager.page({kind:'route',query:'Новосибирск Абакан'});assert.deepEqual(result.data.map(r=>r.id),[65522]);assert.equal((await pager.page({kind:'route',query:'АБАКАН'})).data[0].id,65522);assert.equal((await pager.page({kind:'route',query:'300862'})).data[0].id,65522);}finally{store.close();}
 });
+
+test('short route queries search saved pages without calling WB; three characters enable remote lookup',async()=>{
+ const {store}=setup();let calls=0;try{
+ store.cacheCatalogRows('route',Array.from({length:35},(_,i)=>({id:65000+i,name:'Saved route'})));
+ const pager=createCatalogPager(store,{fetchImpl:async()=>{calls++;return reply({data:{routecars:[]},meta:{has_next:false}});}});
+ for(const query of ['6','65',' 65 ']){const result=await pager.page({kind:'route',query});assert.equal(result.source,'saved');assert.match(result.warning,/3/);assert.equal(result.data.length,30);}
+ const first=await pager.page({kind:'route',query:'65'});const next=await pager.page({kind:'route',query:'65',cursor:first.nextCursor});assert.equal(next.data.length,5);assert.equal(calls,0);
+ await pager.page({kind:'route',query:'655'});assert.equal(calls,1);
+ }finally{store.close();}
+});

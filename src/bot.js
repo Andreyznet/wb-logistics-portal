@@ -103,7 +103,7 @@ export class BotWorker {
     }catch(error){if(controller.signal.aborted||generation!==this.generation)return;
       this.store.recordBotLog('poll_failed',{message:error instanceof PollError?error.message:'Ошибка обработки ответа WB.'});
       if(error.stop){this.store.stopBot(error.message);this.store.setBotRuntime({state:'auth_error',error:error.message,nextPollAt:null});}
-      else{this.failures++;const delay=Math.max(config.intervalSeconds*1000,error.delay||0,Math.min(900000,60000*2**Math.min(this.failures-1,4)));this.nextAt=this.clock().getTime()+delay;this.store.setBotRuntime({state:'error',error:error instanceof PollError?error.message:'Ошибка чтения ответа WB.',nextPollAt:new Date(this.nextAt).toISOString()});}
+      else{this.failures++;const delay=Math.max(config.intervalSeconds*1000,error.delay||0,20000);this.nextAt=this.clock().getTime()+delay;this.store.setBotRuntime({state:'error',error:error instanceof PollError?error.message:'Ошибка чтения ответа WB.',nextPollAt:new Date(this.nextAt).toISOString()});}
     }finally{this.busy=false;if(this.controller===controller)this.controller=null;}
   }
 }

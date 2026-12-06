@@ -62,12 +62,12 @@ export function makeDirectoryApi({ logisticsHeaders, driveHeaders }, fetchImpl =
         headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-    } catch { throw new ApiError('Directory request failed or timed out; export not completed'); }
+    } catch (error) { throw new ApiError('Directory request failed or timed out; export not completed', { code: error.name === 'TimeoutError' || error.name === 'AbortError' ? 'DIRECTORY_TIMEOUT' : 'DIRECTORY_NETWORK' }); }
     // These endpoints only read directories/search results, including their POST forms.
     if([502,503,504].includes(response.status)&&attempt===0){try{await response.body?.cancel();}catch{}await sleep(300);return request(url,headers,body,1);}
     if (!response.ok) throw new ApiError(`Directory API returned HTTP ${response.status}; export stopped`, { status: response.status, stop: true });
-    if (!(response.headers.get('content-type') || '').includes('json')) throw new ApiError('Directory API returned non-JSON; export stopped', { stop: true });
-    try { return await response.json(); } catch { throw new Error('Directory API returned invalid JSON'); }
+    if (!(response.headers.get('content-type') || '').includes('json')) throw new ApiError('Directory API returned non-JSON; export stopped', { stop: true, code: 'DIRECTORY_CONTENT_TYPE' });
+    try { return await response.json(); } catch { throw new ApiError('Directory API returned invalid JSON', { code: 'DIRECTORY_JSON' }); }
   }
   return {
     transport: () => request(TRANSPORT_URL, logisticsHeaders),

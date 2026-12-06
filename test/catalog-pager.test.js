@@ -97,3 +97,19 @@ test('short route queries search saved pages without calling WB; three character
  await pager.page({kind:'route',query:'655'});assert.equal(calls,1);
  }finally{store.close();}
 });
+
+test('transport reloads with the replacement token after a rejected token',async()=>{
+ const {store,admin}=setup();const tokens=[];
+ try{store.cacheCatalogRows('vehicle',[{id:1,name:'Saved'}]);const pager=createCatalogPager(store,{fetchImpl:async(url,options)=>{tokens.push(options.headers.Authorization);return tokens.length===1?new Response('',{status:401}):reply({data:{drivers:[],vehicles:[{id:2,name:'Fresh'}],trailers:[]}});}});
+ assert.match((await pager.page({kind:'vehicle'})).warning,/HTTP 401/);
+ store.saveBotSettings({...store.getBotSettings(admin),token:'replacement-token-value'},admin);
+ const fresh=await pager.page({kind:'vehicle'});assert.equal(fresh.source,'wb-cache');assert.equal(fresh.warning,undefined);assert.equal(fresh.data[0].id,2);assert.deepEqual(tokens,['Bearer test-token-value','Bearer replacement-token-value']);
+ }finally{store.close();}
+});
+test('transport warnings distinguish network, malformed JSON and schema failures',async()=>{
+ for(const [fetchImpl,pattern] of [
+ [async()=>{throw new TypeError('fetch failed');},/соединиться/],
+ [async()=>new Response('{',{headers:{'content-type':'application/json'}}),/JSON.*повреждён/],
+ [async()=>reply({data:{vehicles:[]}}),/неожиданный формат/]
+ ]){const {store}=setup();try{store.cacheCatalogRows('vehicle',[{id:1,name:'Saved'}]);const result=await createCatalogPager(store,{fetchImpl}).page({kind:'vehicle'});assert.equal(result.source,'saved');assert.match(result.warning,pattern);}finally{store.close();}}
+});

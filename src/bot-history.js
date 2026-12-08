@@ -5,7 +5,12 @@ export function createBotHistory(db,fail,cleanupResponses=()=>{}){
   db.exec('ALTER TABLE bot_snapshots ADD COLUMN created_at TEXT');
   db.prepare("UPDATE bot_snapshots SET created_at=COALESCE(json_extract(payload,'$.receivedAt'),?)").run(new Date().toISOString());
  }
- db.exec(`CREATE INDEX IF NOT EXISTS bot_logs_time ON bot_logs(created_at,id);
+ // Narrow covering indexes keep pagination counts off the bulky JSON payload pages.
+ db.exec(`CREATE INDEX IF NOT EXISTS bot_logs_id ON bot_logs(id);
+ CREATE INDEX IF NOT EXISTS bot_logs_kind_id ON bot_logs(kind,id);
+ CREATE INDEX IF NOT EXISTS bot_events_id ON bot_events(id);
+ CREATE INDEX IF NOT EXISTS bot_events_kind_id ON bot_events(kind,id);
+ CREATE INDEX IF NOT EXISTS bot_logs_time ON bot_logs(created_at,id);
  CREATE INDEX IF NOT EXISTS bot_events_time ON bot_events(created_at,id);
  CREATE INDEX IF NOT EXISTS bot_snapshots_time ON bot_snapshots(created_at);
  CREATE INDEX IF NOT EXISTS bot_results_time ON bot_acceptance_results(created_at);`);
@@ -47,7 +52,9 @@ export function createBotHistory(db,fail,cleanupResponses=()=>{}){
   for(const f of filters){if(!f||!Object.hasOwn(fields,f.field)||typeof f.value!=='string'||f.value.length>200)fail(400,'Некорректный фильтр.');if(f.field==='event'&&f.type==='='){clauses.push('e.kind=?');args.push(f.value);}else contains(fields[f.field],f.value);}
   const order=sorters.map(s=>{if(!s||!Object.hasOwn(fields,s.field)||!['asc','desc'].includes(s.dir))fail(400,'Некорректная сортировка.');return fields[s.field]+' '+s.dir;});order.push('e.id DESC');
   const join=kind==='events'?" LEFT JOIN bot_acceptance_results r ON r.id=json_extract(CASE WHEN json_valid(e.payload) THEN e.payload ELSE '{}' END,'$.id')":'',where=clauses.length?' WHERE '+clauses.join(' AND '):'';
-  const total=db.prepare('SELECT count(*) AS n FROM '+table+' e'+join+where).get(...args).n;
+  // Joining result payloads is only needed when the count filters on that payload.
+  const countJoin=kind==='events'&&filters.some(f=>f.field==='outcomeText')?join:'';
+  const total=db.prepare('SELECT count(*) AS n FROM '+table+' e'+countJoin+where).get(...args).n;
   const select='SELECT e.*'+(kind==='events'?',r.kind AS outcome_kind,r.payload AS outcome_payload':'')+' FROM '+table+' e'+join+where+' ORDER BY '+order.join(',');
   const formatRows=values=>{const rows=values.map(row=>({...row,payload:parsePayload(row.payload),...(row.outcome_payload?{outcome:{kind:row.outcome_kind,payload:parsePayload(row.outcome_payload)}}:{})}));
   const names=new Map(),routeName=id=>{if(!names.has(id))names.set(id,db.prepare("SELECT label FROM catalog WHERE kind='route' AND id=?").get(id)?.label||null);return names.get(id);};

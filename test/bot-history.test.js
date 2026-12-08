@@ -109,3 +109,20 @@ test('incident journal retains failures and recovery, excludes routine polls and
  assert.equal(store.botHistoryPage('logs',{},admin).total,5);
  }finally{store.close();}
 });
+
+test('history pagination counts use covering indexes and event outcome filters keep their join',()=>{
+ const {store,admin}=setup();try{
+ for(const table of ['bot_logs','bot_events']){
+ const ordinary=store.db.prepare('EXPLAIN QUERY PLAN SELECT count(*) FROM '+table+' e WHERE e.id<=?').all(100).map(r=>r.detail).join(' ');
+ assert.match(ordinary,new RegExp('COVERING INDEX '+table+'_id'));
+ const filtered=store.db.prepare('EXPLAIN QUERY PLAN SELECT count(*) FROM '+table+' e WHERE e.id<=? AND e.kind=?').all(100,'request_failed').map(r=>r.detail).join(' ');
+ assert.match(filtered,new RegExp('COVERING INDEX '+table+'_kind_id'));
+ }
+ const at=iso(0);store.db.prepare('INSERT INTO bot_events VALUES(1,?,?,?)').run('candidate_found',JSON.stringify({id:123}),at);
+ store.db.prepare('INSERT INTO bot_events VALUES(2,?,?,?)').run('candidate_found',JSON.stringify({id:124}),at);
+ store.db.prepare('INSERT INTO bot_acceptance_results VALUES(123,?,?,?)').run('acceptance_error',JSON.stringify({message:'Conflict'}),at);
+ assert.equal(store.botHistoryPage('events',{},admin).total,2);
+ const found=store.botHistoryPage('events',{filters:JSON.stringify([{field:'outcomeText',value:'Conflict'}])},admin);
+ assert.equal(found.total,1);assert.equal(found.data[0].payload.id,123);
+ }finally{store.close();}
+});

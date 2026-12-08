@@ -45,3 +45,35 @@ test('complete response archive survives a process restart',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'wb-response-')),file=join(dir,'portal.sqlite');let store=openStore(file);
  try{const root=store.addUser({username:'root',name:'Root',password:'test-password-123'},null,true);const id=store.recordWbResponse({requestId:'persisted',at:new Date().toISOString(),method:'GET',url:'https://logistics.wb.ru/transport-requests-service/api/v1/transport-requests?filter=TO_DELIVERY',httpStatus:200,contentType:'application/json',text:'{"data":[{"route_id":65522,"request_status":"in_progress","supplier_id":100}]}' });store.close();store=openStore(file);assert.equal(store.getWbResponse(id,root).response.data[0].request_status,'in_progress');assert.equal(store.getWbResponse(id,root).requestId,'persisted');}finally{store.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('successful WB responses expire after seven days; errors and incomplete HTTP 200 remain thirty days',()=>{
+ const {store,root}=setup(),now=Date.now(),day=86400000;
+ const record=(days,options={})=>store.recordWbResponse({requestId:'retention',at:new Date(now-days*day).toISOString(),method:'GET',url:'https://logistics.wb.ru/list',httpStatus:200,contentType:'application/json',text:'{"data":[]}',...options});
+ try{
+ const fresh=record(6),boundary=record(7),oldSuccess=record(8),sharedError=record(8,{httpStatus:503});
+ const errors=[record(8,{httpStatus:403,text:'{"error":"denied"}'}),sharedError,record(8,{text:'{"error":"internal failure"}'}),record(8,{text:'{"success":false}'}),record(8,{text:'',bodyError:'Incomplete body'}),record(8,{text:'{"data":[]}',bodyError:'Incomplete body'}),record(8,{text:'<html>Unavailable</html>'})];
+ const expiredError=record(31,{httpStatus:503,text:'{"error":"expired"}'});
+ store.cleanupBotHistory(now,true);
+ assert.deepEqual([...store.wbResponseExport({},root)()].map(row=>row.id),[fresh,boundary,...errors].sort((a,b)=>a-b));
+ assert.throws(()=>store.getWbResponse(oldSuccess,root),/не найден/);assert.throws(()=>store.getWbResponse(expiredError,root),/не найден/);
+ assert.deepEqual(store.getWbResponse(sharedError,root).response,{data:[]},'a retained reference must protect a shared body');
+ assert.equal(store.getWbResponse(errors[5],root).bodyError,'Incomplete body');
+ }finally{store.close();}
+});
+
+test('legacy bodies are classified conservatively and a large cleanup continues in bounded batches',async()=>{
+ const {store,root}=setup(),now=Date.now(),at=new Date(now-8*86400000).toISOString();
+ try{
+ const record=text=>store.recordWbResponse({requestId:'legacy',at,method:'GET',url:'https://logistics.wb.ru/list',httpStatus:200,contentType:'application/json',text});
+ const old=record('{"data":[]}'),error=record('{"error":"keep"}');
+ store.db.exec('UPDATE wb_response_bodies SET body_ok=NULL');
+ store.cleanupBotHistory(now,true);
+ assert.throws(()=>store.getWbResponse(old,root),/не найден/);assert.equal(store.getWbResponse(error,root).response.error,'keep');
+ for(let i=0;i<550;i++)record('{"data":[]}');
+ store.cleanupBotHistory(now,true);
+ assert.equal(store.db.prepare('SELECT count(*) AS n FROM wb_responses').get().n,51);
+ for(let i=0;i<30&&store.db.prepare('SELECT count(*) AS n FROM wb_responses').get().n>1;i++)await new Promise(resolve=>setTimeout(resolve,25));
+ assert.equal(store.db.prepare('SELECT count(*) AS n FROM wb_responses').get().n,1);
+ assert.equal(store.getWbResponse(error,root).response.error,'keep');
+ }finally{store.close();}
+});

@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {openStore} from '../src/store.js';
 import {createPortal,seedPreviewDemo} from '../src/server.js';
 const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
-const apiSource=source.slice(source.indexOf('async function api('),source.indexOf('async function boot('));
+const apiSource=source.slice(source.indexOf('function portalFailureMessage('),source.indexOf('async function boot('));
 async function serve(fn,{proxy=false,demo=true}={}){const store=openStore(':memory:');if(demo)seedPreviewDemo(store);const server=createPortal({store,trustProxy:proxy,demoMode:demo});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;try{await fn({store,origin});}finally{await new Promise(resolve=>server.close(resolve));store.close();}}
 test('demo seed is repeatable; demo and manual login return a usable session and dashboard data',async()=>serve(async({store,origin})=>{
  const count=store.userCount();seedPreviewDemo(store);assert.equal(store.userCount(),count);
@@ -27,8 +27,8 @@ test('production server never advertises demo login and ignores untrusted proxy 
 },{demo:false}));
 test('API helper uses portal namespace and reports HTML or invalid JSON without a parser stack',async()=>{
  let request;const context=vm.createContext({state:{user:null},boot:async()=>{},fetch:async(path)=>{request=path;return new Response('<html>Preview login page</html>',{status:200,headers:{'Content-Type':'text/html'}});}});vm.runInContext(apiSource,context);
- await assert.rejects(()=>vm.runInContext("api('/api/login',{method:'POST',data:{}})",context),/Сервер вернул неверный ответ/);assert.equal(request,'/portal-api/login');
- context.fetch=async()=>new Response('{broken',{headers:{'Content-Type':'application/json'}});await assert.rejects(()=>vm.runInContext("api('/api/session')",context),/повреждённый JSON/);
+ await assert.rejects(()=>vm.runInContext("api('/api/login',{method:'POST',data:{}})",context),/Не удалось связаться с сервером/);assert.equal(request,'/portal-api/login');
+ context.fetch=async()=>new Response('{broken',{headers:{'Content-Type':'application/json'}});await assert.rejects(()=>vm.runInContext("api('/api/session')",context),/Не удалось связаться с сервером/);
  context.fetch=async()=>new Response(JSON.stringify({error:'Неверный логин или пароль'}),{status:401,headers:{'Content-Type':'application/json'}});await assert.rejects(()=>vm.runInContext("api('/api/login')",context),/Неверный логин/);
 });
 test('demo button and manual form submit use the same working login API',async()=>serve(async({origin})=>{
